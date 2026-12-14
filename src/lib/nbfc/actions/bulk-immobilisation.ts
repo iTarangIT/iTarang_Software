@@ -27,6 +27,7 @@ import {
   dualApprovalRequests,
 } from "@/lib/db/schema";
 import { createDualApprovalRequest } from "@/lib/nbfc/dual-approval/service";
+import { immobilisationMotion } from "@/lib/nbfc/actions/battery-immobilisation/motion-gate";
 
 export interface InitiateBulkInput {
   tenant_id: string;
@@ -139,6 +140,10 @@ export async function initiateBulkImmobilisation(
  * Execute a bulk immobilisation that has just been approved. Idempotent: if
  * the batch already has executed_at set, returns existing batch unchanged.
  *
+ * 15-minute battery rule: a battery with no recent data, or whose vehicle has not
+ * been stopped for 15 min, is written as status='skipped' with the reason and is
+ * not switched off. executed_count counts only the batteries switched off.
+ *
  * Writes one row per loan into nbfc_borrower_actions with
  *   action_type='battery_immobilisation', status='executed' so per-loan auditing
  * stays uniform with E-033's single-loan path. Then stamps the batch with
@@ -172,18 +177,25 @@ export async function executeApprovedBulkImmobilisation(approval_request_id: str
     .where(eq(dualApprovalRequests.id, approval_request_id))
     .limit(1);
 
-  if (ids.length > 0) {
+  const checks = await immobilisationMotion(
+    batch.tenant_id,
+    ids.map((id) => ({ loan_application_id: id })),
+  );
+
+  if (checks.length > 0) {
     await db.insert(nbfcBorrowerActions).values(
-      ids.map((loan_id) => ({
+      checks.map((c) => ({
         tenant_id: batch.tenant_id,
-        loan_sanction_id: loan_id,
+        loan_sanction_id: c.loan_application_id,
         action_type: "battery_immobilisation",
-        status: "executed",
+        status: c.allowed ? "executed" : "skipped",
         requested_by: approval?.initiator_user_id ?? null,
         payload: {
           source: "bulk_immobilisation",
           approval_request_id,
           batch_id: batch.id,
+          motion: c.motion,
+          ...(c.allowed ? {} : { skipped_reason: c.message }),
         },
       })),
     );
@@ -192,7 +204,7 @@ export async function executeApprovedBulkImmobilisation(approval_request_id: str
   const now = new Date();
   const [updated] = await db
     .update(nbfcBulkImmobilisationBatches)
-    .set({ executed_at: now, executed_count: ids.length })
+    .set({ executed_at: now, executed_count: checks.filter((c) => c.allowed).length })
     .where(eq(nbfcBulkImmobilisationBatches.id, batch.id))
     .returning();
   return updated;

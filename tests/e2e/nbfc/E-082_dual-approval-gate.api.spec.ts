@@ -192,8 +192,9 @@ test.describe('E-082 — Dual Approval Gate', () => {
         role: INITIATOR_ROLE,
       }),
       data: {
-        action_type: ACTION_TYPE,
-        entity_id: 'BAT-AC3-' + randomUUID().slice(0, 8),
+        // Not an immobilisation: those also need live battery data (15-minute rule).
+        action_type: 'audit_log_export',
+        entity_id: randomUUID(),
         reason_code: 'dpd_overdue',
         evidence_snapshot: { dpd: 100 },
         reviewed_evidence_ack: true,
@@ -209,7 +210,7 @@ test.describe('E-082 — Dual Approval Gate', () => {
         headers: bypassHeaders({
           tenantId: ctx.tenantId,
           userId: approverId,
-          role: APPROVER_ROLE,
+          role: reqRow.required_approver_role,
         }),
         data: { comment: 'evidence reviewed' },
       },

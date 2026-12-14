@@ -139,6 +139,14 @@ export async function approveDualApprovalRequest(input: ApproveInput) {
     );
   }
 
+  // 15-minute battery rule — throws CONFLICT and leaves the request pending.
+  if (row.action_type === "battery_immobilisation" || row.action_type === "bulk_immobilisation") {
+    const { assertImmobilisationAllowed } = await import(
+      "@/lib/nbfc/actions/battery-immobilisation/motion-gate"
+    );
+    await assertImmobilisationAllowed(row);
+  }
+
   const [updated] = await db
     .update(dualApprovalRequests)
     .set({

@@ -174,7 +174,7 @@ test.describe("E-083 — Battery immobilisation gated by dual approval", () => {
     expect(String(err.error)).toContain("FORBIDDEN");
   });
 
-  test("AC3: Risk Head approval executes the immobilisation exactly once", async ({
+  test("AC3: Risk Head approval is refused without live battery data (15-minute rule)", async ({
     request,
   }) => {
     const initiatorId = randomUUID();
@@ -215,9 +215,16 @@ test.describe("E-083 — Battery immobilisation gated by dual approval", () => {
         data: { comment: "DPD evidence reviewed; immobilisation approved." },
       },
     );
-    expect(approve.status(), await approve.text().catch(() => "")).toBe(200);
-    const approved = await approve.json();
-    expect(approved.status).toBe("approved");
+    // No telemetry exists for this IMEI: nothing may be executed and the
+    // request stays pending. The allowed path is covered by
+    // src/lib/iot/__tests__/motion-rules.test.ts.
+    expect(approve.status(), await approve.text().catch(() => "")).toBe(409);
+    expect(String((await approve.json()).error)).toContain("cannot be switched off");
+    const [pending] = await db
+      .select({ status: schema.dualApprovalRequests.status })
+      .from(schema.dualApprovalRequests)
+      .where(eq(schema.dualApprovalRequests.id, approvalRequestId));
+    expect(pending.status).toBe("pending_approval");
 
     const rows = await db
       .select()
@@ -234,10 +241,7 @@ test.describe("E-083 — Battery immobilisation gated by dual approval", () => {
           ),
         ),
       );
-    expect(rows.length).toBe(1);
-    expect(rows[0].executed_at).toBeTruthy();
-    expect(rows[0].imei).toBe(imei);
-    rows.forEach((r) => createdActionIds.add(r.id));
+    expect(rows.length).toBe(0);
   });
 
   test("AC4: Rejected/expired approval prevents immobilisation execution", async ({
