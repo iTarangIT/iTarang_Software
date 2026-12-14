@@ -9,6 +9,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Upload, FileDown, CheckCircle, XCircle, AlertCircle, FileSpreadsheet } from 'lucide-react';
 import { toast } from 'sonner';
+import { StockUploadTabs } from '@/components/inventory/StockUploadTabs';
 import { ASSET_TYPES, CSV_TEMPLATES, buildCsvContent, unwrapCsvCell, type AssetType } from '@/lib/inventory/csv-templates';
 
 type UploadMode = 'any' | 'own' | 'none';
@@ -158,6 +159,11 @@ export default function BulkUploadPage() {
                 <div className="mb-8">
                     <h1 className="text-2xl font-bold text-gray-800">Bulk Inventory Upload</h1>
                     <p className="text-gray-500 mt-1">Upload a CSV or Excel file to add stock</p>
+                    {mode === 'own' && (
+                        <div className="mt-4">
+                            <StockUploadTabs active="bulk" />
+                        </div>
+                    )}
                 </div>
 
                 <div className="card-parcel space-y-8">
