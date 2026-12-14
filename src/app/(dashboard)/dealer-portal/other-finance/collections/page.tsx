@@ -7,7 +7,7 @@
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
-import { ChevronLeft, ChevronRight, Download, Phone, Receipt } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, Receipt } from 'lucide-react';
 import { addDaysIso, istDate, monthEnd, weekWindow } from '@/lib/other-finance/collections-rules';
 import { AgedChip, Btn, Card, EmptyState, ErrorBox, fmtDate, money, PageSkeleton, useOtherFinance } from '../_components/shared';
 import RecordPaymentModal from '../_components/RecordPaymentModal';
@@ -113,7 +113,6 @@ function CollectionsInner() {
                                                     <td className="px-3 py-3 text-right font-semibold text-gray-900">{money(view === 'paid' ? r.amount : r.remaining)}</td>
                                                     <td className="px-3 py-3"><AgedChip status={r.status} label={r.label} /></td>
                                                     <td className="px-3 py-3 text-right whitespace-nowrap">
-                                                        {r.phone && <a href={`tel:${r.phone}`} className="mr-2 inline-flex items-center gap-1 rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50"><Phone className="h-3.5 w-3.5" /> Call</a>}
                                                         {view !== 'paid' && r.remaining > 0 && <Btn size="sm" onClick={() => setRec(r)}><Receipt className="h-3.5 w-3.5" /> Record</Btn>}
                                                     </td>
                                                 </tr>
@@ -129,7 +128,7 @@ function CollectionsInner() {
                                                 <p className="text-base font-bold text-gray-900">{money(view === 'paid' ? r.amount : r.remaining)}</p>
                                             </div>
                                             <div className="mt-2 flex items-center justify-between gap-2"><div className="flex items-center gap-2 text-xs text-gray-600"><AgedChip status={r.status} label={r.label} /><span>{fmtDate(r.due_date)}</span></div>
-                                                <div className="flex gap-2">{r.phone && <a href={`tel:${r.phone}`} className="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs font-semibold text-gray-700"><Phone className="h-3.5 w-3.5" /></a>}{view !== 'paid' && r.remaining > 0 && <Btn size="sm" onClick={() => setRec(r)}>Record</Btn>}</div>
+                                                <div className="flex gap-2">{view !== 'paid' && r.remaining > 0 && <Btn size="sm" onClick={() => setRec(r)}>Record</Btn>}</div>
                                             </div>
                                         </div>
                                     ))}

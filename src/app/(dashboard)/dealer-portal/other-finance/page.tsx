@@ -3,7 +3,9 @@
 /** Other Finance — dealer home: wallet card, tiles, every file. */
 import Link from 'next/link';
 import { useMemo, useState } from 'react';
-import { ArrowRight, BadgeIndianRupee, CalendarClock, ChevronRight, FileText, Landmark, Phone, ShieldCheck, Sparkles, TrendingUp, Wallet } from 'lucide-react';
+import { ArrowRight, BadgeIndianRupee, CalendarClock, ChevronRight, Download, FileText, Landmark, Phone, Search, ShieldCheck, Sparkles, TrendingUp, Wallet, X } from 'lucide-react';
+import { istDate } from '@/lib/other-finance/collections-rules';
+import { cityOptions, EMI_STATES, EMPTY_FILTERS, FILE_TABS, filterFiles, filterFilesExceptTab, filtersToQuery, inTab, type EmiState, type FileFilters } from '@/lib/other-finance/file-filters';
 import { Btn, Card, EmptyState, ErrorBox, fmtDate, money, PageSkeleton, Progress, StatusChip, Tile, useOtherFinance, type FileRowView, type Prices, type WalletSummary } from './_components/shared';
 
 type Summary = {
@@ -12,24 +14,17 @@ type Summary = {
     files: FileRowView[];
 };
 
-const FILTERS = [
-    { id: 'all', label: 'All' },
-    { id: 'action', label: 'Needs my action', statuses: ['approved', 'waiting_wallet', 'document_requested'] },
-    { id: 'itarang', label: 'With iTarang', statuses: ['checks_pending', 'report_pending', 'needs_decision'] },
-    { id: 'active', label: 'Active', statuses: ['active'] },
-    { id: 'closed', label: 'Closed', statuses: ['closed', 'rejected', 'cancelled'] },
-] as const;
-
 export default function OtherFinanceHome() {
     const { data, error, loading, reload } = useOtherFinance<Summary>('/api/dealer/other-finance/summary');
-    const [filter, setFilter] = useState<(typeof FILTERS)[number]['id']>('all');
+    const [filters, setFilters] = useState<FileFilters>(EMPTY_FILTERS);
+    const set = (patch: Partial<FileFilters>) => setFilters((f) => ({ ...f, ...patch }));
+    const today = istDate();
 
-    const files = useMemo(() => {
-        if (!data) return [];
-        const f = FILTERS.find((x) => x.id === filter);
-        const statuses = f && 'statuses' in f ? (f.statuses as readonly string[]) : null;
-        return statuses ? data.files.filter((r) => statuses.includes(r.status)) : data.files;
-    }, [data, filter]);
+    const files = useMemo(() => (data ? filterFiles(data.files, filters, today) : []), [data, filters, today]);
+    const beforeTab = useMemo(() => (data ? filterFilesExceptTab(data.files, filters, today) : []), [data, filters, today]);
+    const cities = useMemo(() => (data ? cityOptions(data.files) : []), [data]);
+    const narrowed = !!(filters.q.trim() || filters.emi || filters.city || filters.from || filters.to);
+    const qs = filtersToQuery(filters);
 
     if (loading && !data) return <PageSkeleton />;
     if (error && !data) return <ErrorBox error={error} retry={reload} />;
@@ -54,7 +49,8 @@ export default function OtherFinanceHome() {
     }
 
     const w = data.wallet;
-    const counts = Object.fromEntries(FILTERS.map((f) => [f.id, 'statuses' in f ? data.files.filter((r) => (f.statuses as readonly string[]).includes(r.status)).length : data.files.length]));
+    const counts = Object.fromEntries(FILE_TABS.map((t) => [t.id, beforeTab.filter((r) => inTab(r, t.id)).length]));
+    const field = 'h-9 rounded-lg border border-gray-200 bg-white px-3 text-sm text-gray-700 focus:border-[#0047AB] focus:outline-none focus:ring-2 focus:ring-blue-100';
 
     return (
         <div className="space-y-6">
@@ -104,16 +100,43 @@ export default function OtherFinanceHome() {
                 <div className="flex flex-col gap-3 border-b border-gray-100 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
                     <h2 className="text-base font-bold text-gray-900">Files</h2>
                     <div className="flex flex-wrap gap-1.5">
-                        {FILTERS.map((f) => (
-                            <button key={f.id} onClick={() => setFilter(f.id)} className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${filter === f.id ? 'bg-[#0047AB] text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>
-                                {f.label} <span className={filter === f.id ? 'text-blue-200' : 'text-gray-400'}>{counts[f.id]}</span>
+                        {FILE_TABS.map((t) => (
+                            <button key={t.id} onClick={() => set({ tab: t.id })} className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${filters.tab === t.id ? 'bg-[#0047AB] text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>
+                                {t.label} <span className={filters.tab === t.id ? 'text-blue-200' : 'text-gray-400'}>{counts[t.id]}</span>
                             </button>
                         ))}
                     </div>
                 </div>
 
+                {/* Search + filters + CSV (the CSV is exactly the filtered list) */}
+                <div className="flex flex-col gap-2 border-b border-gray-100 px-5 py-3 lg:flex-row lg:items-center">
+                    <div className="relative flex-1">
+                        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+                        <input value={filters.q} onChange={(e) => set({ q: e.target.value })} placeholder="Search name, phone, file no, battery serial…" className={`${field} w-full pl-9`} aria-label="Search files" />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <select value={filters.emi} onChange={(e) => set({ emi: e.target.value as EmiState })} className={field} aria-label="EMI state">
+                            {EMI_STATES.map((st) => <option key={st.id} value={st.id}>{st.label}</option>)}
+                        </select>
+                        <select value={filters.city} onChange={(e) => set({ city: e.target.value })} className={field} aria-label="City">
+                            <option value="">All cities</option>
+                            {cities.map((c) => <option key={c} value={c}>{c}</option>)}
+                        </select>
+                        <label className="flex items-center gap-1 text-xs text-gray-500" title="Dispatch date, or the day the file was opened">
+                            File date
+                            <input type="date" value={filters.from} max={filters.to || undefined} onChange={(e) => set({ from: e.target.value })} className={field} aria-label="File date from" />
+                            <span>–</span>
+                            <input type="date" value={filters.to} min={filters.from || undefined} onChange={(e) => set({ to: e.target.value })} className={field} aria-label="File date to" />
+                        </label>
+                        {(narrowed || filters.tab !== 'all') && (
+                            <button type="button" onClick={() => setFilters(EMPTY_FILTERS)} className="inline-flex h-9 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-gray-500 hover:bg-gray-100"><X className="h-3.5 w-3.5" /> Clear</button>
+                        )}
+                        <a href={`/api/dealer/other-finance/files/export${qs ? `?${qs}` : ''}`} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-white px-3 text-sm font-semibold text-gray-700 ring-1 ring-gray-200 hover:bg-gray-50"><Download className="h-4 w-4" /> Download CSV <span className="text-gray-400">({files.length})</span></a>
+                    </div>
+                </div>
+
                 {files.length === 0 ? (
-                    <EmptyState title={data.files.length === 0 ? 'No Other/Self Finance files yet' : 'Nothing here'} body={data.files.length === 0 ? 'Create a lead and pick “Other/Self Finance” as the payment method. After the customer signs consent, the file appears here.' : 'Try another filter.'} action={data.files.length === 0 ? <Btn href="/dealer-portal/leads/new">New lead</Btn> : undefined} />
+                    <EmptyState title={data.files.length === 0 ? 'No Other/Self Finance files yet' : 'Nothing here'} body={data.files.length === 0 ? 'Create a lead and pick “Other/Self Finance” as the payment method. After the customer signs consent, the file appears here.' : 'No file matches the search and filters.'} action={data.files.length === 0 ? <Btn href="/dealer-portal/leads/new">New lead</Btn> : undefined} />
                 ) : (
                     <>
                         {/* Desktop table */}
