@@ -16,6 +16,12 @@ const FILE_NO = process.env.OF_FILE_NO || "OF-2026-00001";
 const KEEP = process.argv.includes("--keep");
 const step = (n: string) => console.log(`\n── ${n}`);
 const j = (v: unknown) => JSON.stringify(v, (_k, x) => (x instanceof Date ? x.toISOString() : x), 0);
+// The test battery has no live telemetry, so the 15-minute rule gets a stand-in verdict.
+const motion = (status: "stopped" | "running") => async (rows: Array<{ type: string }>) => {
+  const { motionGate } = await import("@/lib/iot/motion-rules");
+  const v = { status, last_report_at: new Date().toISOString(), data_age_min: 1, stopped_min: status === "stopped" ? 20 : 0, speed_kph: status === "stopped" ? 0 : 22 };
+  return rows.map((r) => ({ ...motionGate(r.type === "on" ? "on" : "off", v), motion: v }));
+};
 const expect = (cond: unknown, what: string) => {
   if (!cond) throw new Error("EXPECT FAILED: " + what);
   console.log("  ✔", what);
@@ -121,7 +127,12 @@ async function main() {
     console.log("  queue counts", j(await dev.queueCounts()), "dealer open list", (await dev.listForDealer(DEALER, { open: true })).length);
 
     step("5. Sales Head approves → notice (channels logged) → stub command → command_sent");
-    const d1 = await dev.decideRequest(r1.request.id, { approve: true, by: admin?.id ?? dealerUser!.id, byName: admin?.name ?? "Admin" });
+    for (const [label, checkMotion] of [["no live data", undefined], ["vehicle running", motion("running")]] as const) {
+      threw = false;
+      try { await dev.decideRequest(r1.request.id, { approve: true, by: admin?.id ?? dealerUser!.id, checkMotion }); } catch (e) { threw = true; console.log("  approve refused:", (e as Error).message); }
+      expect(threw && (await dev.requireRequest(r1.request.id)).status === "raised", `switch-off refused (${label}); request stays open`);
+    }
+    const d1 = await dev.decideRequest(r1.request.id, { approve: true, by: admin?.id ?? dealerUser!.id, byName: admin?.name ?? "Admin", checkMotion: motion("stopped") });
     console.log("  after approve", j({ status: d1.status, notice_channels: d1.notice_channels, command_ref: d1.command_ref, adapter: d1.command_adapter, notice_sent_at: d1.notice_sent_at }));
     expect(d1.status === "command_sent" && d1.command_adapter === "stub", "stub adapter → command_sent (awaiting device confirmation)");
     const msgs = await reminders.customerMessagesFor(plan0.id);

@@ -12,6 +12,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { dualApprovalRequests, users } from "@/lib/db/schema";
 import { getCurrentTenant } from "@/lib/nbfc/tenant";
 import { BATTERY_IMMOBILISATION_ACTION_TYPE } from "@/lib/nbfc/actions/battery-immobilisation/service";
+import { immobilisationMotion } from "@/lib/nbfc/actions/battery-immobilisation/motion-gate";
 import NbfcImmobilisationApprovalCard from "./_components/NbfcImmobilisationApprovalCard";
 
 export const dynamic = "force-dynamic";
@@ -56,6 +57,17 @@ export default async function RiskHeadApprovalsPage() {
     )
     .orderBy(desc(dualApprovalRequests.created_at))
     .limit(100);
+
+  // 15-minute battery rule, shown on each card (enforced again on approve).
+  const gates = new Map<string, { allowed: boolean; message: string }>();
+  const checks = await immobilisationMotion(
+    tenant.id,
+    pending.map((r) => ({
+      loan_application_id: r.entity_id,
+      imei: ((r.evidence_snapshot ?? {}) as EvidenceSnapshot).imei,
+    })),
+  );
+  pending.forEach((r, i) => gates.set(r.id, { allowed: checks[i].allowed, message: checks[i].message }));
 
   const recent = await db
     .select({
@@ -146,6 +158,7 @@ export default async function RiskHeadApprovalsPage() {
                 }
                 createdAt={row.created_at}
                 expiresAt={row.expires_at}
+                motionGate={gates.get(row.id) ?? null}
               />
             );
           })

@@ -3,12 +3,15 @@
  *
  *   dealer raises  → raised (expires in N h)
  *   Sales Head     → rejected | approved → customer notice → notice_sent
+ *                    (approve is refused by the 15-minute battery rule: lib/iot/motion-rules.ts)
  *                    → IoT adapter → command_sent ("Awaiting device confirmation") | failed
  *   device ACK     → acked  (plan.immobilised_at / mobilised_at set)
  *   cron           → expired when nobody acted in time
  */
 import { and, desc, eq, inArray, lte, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { readMotion } from "@/lib/iot/motion";
+import { motionGate, type MotionGate, type MotionVerdict } from "@/lib/iot/motion-rules";
 import { dealers, leads, otherFinanceDeviceRequests, otherFinanceInstallments, otherFinancePayments, otherFinancePlans, users } from "@/lib/db/schema";
 import { accessState } from "./access-rules";
 import { batterySnapshot, deviceLinks, type BatterySnapshot } from "./battery";
@@ -211,11 +214,23 @@ export async function cancelRequest(id: string, dealerCode: string) {
   return u ?? r;
 }
 
+export type RequestMotion = MotionGate & { motion: MotionVerdict };
+
+/** 15-minute battery rule for each request, in the same order. */
+export async function motionForRequests(rows: Array<Pick<DeviceRequestRow, "id" | "type" | "battery_serial" | "device_id" | "dealer_code">>): Promise<RequestMotion[]> {
+  if (!rows.length) return [];
+  const links = await deviceLinks(rows);
+  const verdicts = await readMotion(rows.map((r) => [r.battery_serial, links.get(r.id)?.vehicle_number, r.device_id ?? links.get(r.id)?.device_id]));
+  return rows.map((r, i) => ({ ...motionGate(r.type === "on" ? "on" : "off", verdicts[i]), motion: verdicts[i] }));
+}
+
 export interface DecideArgs {
   approve: boolean;
   reason?: string | null;
   by: string;
   byName?: string | null;
+  /** Scripts only: stand-in for the live telemetry read. The API route never sets it. */
+  checkMotion?: typeof motionForRequests;
 }
 
 /** Sales Head / Admin decision. Approve = notice → command, in that order (doc §9.4). */
@@ -238,6 +253,9 @@ export async function decideRequest(id: string, args: DecideArgs): Promise<Devic
     void notifyDeviceRequestDecided(u, plan, { approved: false, byName: args.byName ?? null });
     return u;
   }
+  // The 15-minute battery rule. Refused → the request stays open and can be approved later.
+  const [gate] = await (args.checkMotion ?? motionForRequests)([r]);
+  if (!gate.allowed) throw conflict(gate.message, { motion: gate.motion });
   // 1. approved
   let [row] = await db
     .update(otherFinanceDeviceRequests)
