@@ -16,6 +16,8 @@ interface Props {
   initiator: string;
   createdAt: Date | null;
   expiresAt: Date | null;
+  /** 15-minute battery rule, checked when the page loaded. */
+  motionGate: { allowed: boolean; message: string } | null;
 }
 
 const REASON_LABEL: Record<string, string> = {
@@ -119,6 +121,21 @@ export default function ImmobilisationApprovalCard(props: Props) {
         <div className="mb-3 px-3 py-2 bg-red-50 text-red-700 text-xs rounded">{error}</div>
       ) : null}
 
+      {props.motionGate ? (
+        <div
+          className={`mb-3 flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs rounded ${
+            props.motionGate.allowed ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-800"
+          }`}
+        >
+          <span>{props.motionGate.message}</span>
+          {props.motionGate.allowed ? null : (
+            <button type="button" onClick={() => router.refresh()} className="font-bold underline">
+              Check again
+            </button>
+          )}
+        </div>
+      ) : null}
+
       {showReject ? (
         <div className="flex flex-col gap-2 mb-3">
           <label className="text-xs font-bold uppercase tracking-widest text-gray-500">
@@ -167,7 +184,7 @@ export default function ImmobilisationApprovalCard(props: Props) {
             </button>
             <button
               onClick={approve}
-              disabled={busy !== null}
+              disabled={busy !== null || props.motionGate?.allowed === false}
               className="px-4 py-2 text-sm font-bold rounded bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
             >
               {busy === "approve" ? "Approving…" : "Approve immobilisation"}

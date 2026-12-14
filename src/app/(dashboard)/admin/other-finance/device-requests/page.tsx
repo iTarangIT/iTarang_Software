@@ -10,7 +10,7 @@ import { toast } from "sonner";
 import { api, Btn, dmyt, Empty, inputCls, inr, Skeleton, Tile } from "@/components/other-finance/admin-ui";
 
 type Evidence = { overdue_days: number; outstanding: number; oldest_due: { seq: number; due_date: string; remaining: number } | null; last_payment: { amount: number; paid_on: string; mode: string } | null; last_note: string | null; device: { last_seen: string | null; freshness: string; soc_pct: number | null; soh_pct: number | null; location: { lat: number; lng: number } | null; immobiliser: string } | null; access_until: string | null };
-type Row = { id: string; plan_id: string; lead_id: string; file_no: string; customer: string; dealer_name: string; dealer_code: string; battery_serial: string | null; device_id: string | null; type: "off" | "on"; reason: string; reason_label: string; note: string | null; evidence: Evidence | null; notice_text: string | null; status: string; status_label: string; expires_at: string; expiry_label: string | null; created_at: string; raised_via: string; decided_at: string | null; decided_by_name: string | null; decision_reason: string | null; notice_sent_at: string | null; notice_channels: { sms: string; whatsapp: string } | null; command_sent_at: string | null; command_ref: string | null; command_adapter: string | null; acked_at: string | null; failed_reason: string | null };
+type Row = { id: string; plan_id: string; lead_id: string; file_no: string; customer: string; dealer_name: string; dealer_code: string; battery_serial: string | null; device_id: string | null; type: "off" | "on"; reason: string; reason_label: string; note: string | null; evidence: Evidence | null; notice_text: string | null; status: string; status_label: string; expires_at: string; expiry_label: string | null; created_at: string; raised_via: string; decided_at: string | null; decided_by_name: string | null; decision_reason: string | null; notice_sent_at: string | null; notice_channels: { sms: string; whatsapp: string } | null; command_sent_at: string | null; command_ref: string | null; command_adapter: string | null; acked_at: string | null; failed_reason: string | null; motion_gate: { allowed: boolean; message: string } | null };
 type Data = { tab: string; counts: { pending: number; awaiting_sh: number; done: number; rejected: number }; rows: Row[]; adapter: string };
 const TABS = [["pending", "Pending"], ["done", "Done"], ["rejected", "Rejected / expired"]] as const;
 const TONE: Record<string, string> = { raised: "bg-amber-50 text-amber-700", approved: "bg-blue-50 text-blue-700", notice_sent: "bg-blue-50 text-blue-700", command_sent: "bg-indigo-50 text-indigo-700", acked: "bg-emerald-50 text-emerald-700", rejected: "bg-rose-50 text-rose-700", failed: "bg-rose-50 text-rose-700", expired: "bg-gray-100 text-gray-600", cancelled: "bg-gray-100 text-gray-600" };
@@ -53,7 +53,7 @@ export default function DeviceRequestsQueuePage() {
         <div>
           <Link href="/admin/other-finance" className="inline-flex items-center gap-1 text-xs font-semibold text-gray-500 hover:text-gray-800"><ArrowLeft className="h-3.5 w-3.5" /> Other/Self Finance</Link>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-gray-900 flex items-center gap-2"><PowerOff className="h-6 w-6 text-[#0047AB]" /> Battery switch-off / switch-on requests</h1>
-          <p className="mt-1 text-sm text-gray-500">Dealers ask; you decide. On approve the customer is told first, then the command goes to the device. Requests expire after 24 h if nobody acts.{data?.adapter === "stub" && <> <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800">Device link: stub — mark done by hand once the device team confirms</span></>}</p>
+          <p className="mt-1 text-sm text-gray-500">Dealers ask; you decide. On approve the customer is told first, then the command goes to the device. A battery can be switched off only when it reported in the last 15 min and the vehicle has been stopped for 15 min or more; a running vehicle cannot be switched off or on. Requests expire after 24 h if nobody acts.{data?.adapter === "stub" && <> <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800">Device link: stub — mark done by hand once the device team confirms</span></>}</p>
         </div>
         <div className="ml-auto flex gap-2"><Btn tone="ghost" onClick={() => void load()}><RefreshCw className="h-4 w-4" /> Refresh</Btn><Link href="/sales-head/approvals/nbfc" className="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm font-bold text-gray-700 hover:bg-gray-50">NBFC immobilisation</Link></div>
       </header>
@@ -88,7 +88,7 @@ export default function DeviceRequestsQueuePage() {
                   </div>
                   {r.status === "raised" && (
                     <div className="flex flex-wrap gap-2">
-                      <Btn onClick={() => decide(r.id, true)} disabled={busy === r.id}><Check className="h-4 w-4" /> Approve + notify</Btn>
+                      <Btn onClick={() => decide(r.id, true)} disabled={busy === r.id || r.motion_gate?.allowed === false}><Check className="h-4 w-4" /> Approve + notify</Btn>
                       <Btn tone="red" onClick={() => setReject({ id: r.id, reason: "" })} disabled={busy === r.id}><X className="h-4 w-4" /> Reject</Btn>
                     </div>
                   )}
@@ -99,6 +99,12 @@ export default function DeviceRequestsQueuePage() {
                     </div>
                   )}
                 </div>
+
+                {r.motion_gate && (
+                  <p className={`mt-3 rounded-xl px-3 py-2 text-sm ${r.motion_gate.allowed ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-800"}`}>
+                    {r.motion_gate.message}{!r.motion_gate.allowed && " Refresh to check again."}
+                  </p>
+                )}
 
                 {ev && (
                   <div className="mt-4 grid gap-3 md:grid-cols-3">

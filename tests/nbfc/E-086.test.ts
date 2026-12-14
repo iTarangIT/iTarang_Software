@@ -237,7 +237,7 @@ async function run() {
     }
   }
 
-  // ===== AC4: iTarang Admin approves → batch executed + per-loan rows =====
+  // ===== AC4: no live battery data → approval refused, nothing executed (15-minute rule) =====
   if (approvalId) {
     const req = makeReq(
       `http://localhost/api/nbfc/dual-approval/requests/${approvalId}/approve`,
@@ -253,10 +253,10 @@ async function run() {
       params: Promise.resolve({ id: approvalId }),
     });
     const j = await res.json().catch(() => ({}));
-    if (res.status !== 200 || j.status !== "approved") {
+    if (res.status !== 409) {
       fail(
         "AC4",
-        "Bulk immobilisation executes only after iTarang Admin approves",
+        "Bulk immobilisation is refused when no battery has live data",
         `approve status=${res.status} body=${JSON.stringify(j)}`,
       );
     } else {
@@ -281,18 +281,18 @@ async function run() {
       );
       if (
         batches.length === 1 &&
-        batches[0].executed_count === 6 &&
-        batches[0].executed_at != null &&
-        matchedPerLoan.length === 6
+        batches[0].executed_count === 0 &&
+        batches[0].executed_at == null &&
+        matchedPerLoan.length === 0
       ) {
         pass(
           "AC4",
-          "Bulk immobilisation executes only after iTarang Admin approves",
+          "Bulk immobilisation is refused when no battery has live data",
         );
       } else {
         fail(
           "AC4",
-          "Bulk immobilisation executes only after iTarang Admin approves",
+          "Bulk immobilisation is refused when no battery has live data",
           `batches=${JSON.stringify(batches)} per_loan_count=${matchedPerLoan.length}`,
         );
       }
@@ -300,7 +300,7 @@ async function run() {
   } else {
     fail(
       "AC4",
-      "Bulk immobilisation executes only after iTarang Admin approves",
+      "Bulk immobilisation is refused when no battery has live data",
       "AC2 produced no approval_request_id; AC4 cannot run",
     );
   }
