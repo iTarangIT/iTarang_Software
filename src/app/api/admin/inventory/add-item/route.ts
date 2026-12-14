@@ -15,6 +15,7 @@ import { successResponse, errorResponse, withErrorHandler, generateId } from "@/
 import { ASSET_TYPES, AssetType } from "@/lib/inventory/csv-templates";
 import { formatZodErrors, getRowSchema, normalizeLegacyKeys } from "@/lib/inventory/validation";
 import { inventoryPriceFields } from "@/lib/inventory/pricing";
+import { inventorySerialKey, stockSerial } from "@/lib/inventory/serial";
 import { notifyInventoryAssigned } from "@/lib/notifications";
 import { logInventoryEvent } from "@/lib/inventory/events";
 import { resolveProductMaster } from "@/lib/inventory/product-master";
@@ -139,15 +140,15 @@ export const POST = withErrorHandler(async (req: Request) => {
 
   const serial =
     assetType === "battery"
-      ? String(row.battery_id || "").trim()
+      ? stockSerial(row.battery_id)
       : assetType === "charger"
-        ? String(row.serial_number || "").trim()
+        ? stockSerial(row.serial_number)
         : "";
   if (serial) {
     const [dup] = await db
       .select({ id: inventory.id })
       .from(inventory)
-      .where(eq(inventory.serial_number, serial))
+      .where(eq(inventorySerialKey, serial))
       .limit(1);
     if (dup)
       return errorResponse(

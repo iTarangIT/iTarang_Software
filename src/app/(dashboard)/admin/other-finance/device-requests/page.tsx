@@ -55,7 +55,7 @@ export default function DeviceRequestsQueuePage() {
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-gray-900 flex items-center gap-2"><PowerOff className="h-6 w-6 text-[#0047AB]" /> Battery switch-off / switch-on requests</h1>
           <p className="mt-1 text-sm text-gray-500">Dealers ask; you decide. On approve the customer is told first, then the command goes to the device. A battery can be switched off only when it reported in the last 15 min and the vehicle has been stopped for 15 min or more; a running vehicle cannot be switched off or on. Requests expire after 24 h if nobody acts.{data?.adapter === "stub" && <> <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800">Device link: stub — mark done by hand once the device team confirms</span></>}</p>
         </div>
-        <div className="ml-auto flex gap-2"><Btn tone="ghost" onClick={() => void load()}><RefreshCw className="h-4 w-4" /> Refresh</Btn><Link href="/sales-head/approvals/nbfc" className="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm font-bold text-gray-700 hover:bg-gray-50">NBFC immobilisation</Link></div>
+        <div className="ml-auto flex gap-2"><Btn tone="ghost" onClick={() => void load()}><RefreshCw className="h-4 w-4" /> Refresh</Btn></div>
       </header>
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">

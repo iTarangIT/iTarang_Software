@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useState, useEffect, useMemo } from 'react';
 import {
     Package, Search, Filter, Plus, AlertTriangle,
@@ -289,9 +290,9 @@ export default function InventoryPage() {
                     >
                         <Download className="h-4 w-4" /> Export
                     </button>
-                    <button className="inline-flex items-center gap-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white px-4 py-2.5 text-sm font-semibold transition-colors">
+                    <Link href="/inventory/bulk-upload" className="inline-flex items-center gap-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white px-4 py-2.5 text-sm font-semibold transition-colors">
                         <Plus className="h-4 w-4" /> Add Stock
-                    </button>
+                    </Link>
                 </div>
             </div>
 
