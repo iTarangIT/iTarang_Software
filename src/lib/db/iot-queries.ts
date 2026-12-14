@@ -247,6 +247,61 @@ export async function getDailyKm(vehiclenos: string[], days: number): Promise<Da
 }
 
 /**
+ * The most recent day with a km total in the last `lookbackDays` days (one row
+ * per vehicle). Used when today has no km yet — e.g. the feed is behind — so a
+ * card can say "76 km · 8 Dec" instead of a dash.
+ */
+export async function getLatestDailyKm(vehiclenos: string[], lookbackDays = 30): Promise<DailyKmRow[]> {
+  if (vehiclenos.length === 0) return [];
+  const iotSql = getIotSql();
+  const rows = await iotSql<Array<{ day: string; vehicleno: string; km: string }>>`
+    SELECT DISTINCT ON (vehicleno) day, vehicleno, km
+    FROM (
+      SELECT date_trunc('day', time)::date AS day, vehicleno, SUM(distance_km)::float AS km
+      FROM distance_rollup
+      WHERE vehicleno = ANY(${vehiclenos})
+        AND bucket_size = 'day'
+        AND time >= NOW() - (${lookbackDays}::int || ' days')::interval
+      GROUP BY 1, 2
+    ) d
+    ORDER BY vehicleno, day DESC
+  `;
+  return rows.map((r) => ({ day: new Date(r.day), vehicleno: r.vehicleno, km: Number(r.km ?? 0) }));
+}
+
+/**
+ * Equivalent full charge cycles for one battery, from raw SOC: every rise in
+ * SOC between consecutive readings is charge put in, and 100 % of charge in is
+ * one full cycle. Used while battery_health_metrics (cycles_since_install) is
+ * not built on the IoT DB. One indexed scan of the vehicle's readings (~2 s on
+ * a 370k-row battery), so the result is cached per vehicle for 6 h.
+ */
+const CYCLES_TTL_MS = 6 * 3_600_000;
+const cyclesCache = new Map<string, { at: number; value: { cycles: number; since: Date | null; readings: number } | null }>();
+
+export async function getEstimatedCycles(
+  vehicleno: string,
+): Promise<{ cycles: number; since: Date | null; readings: number } | null> {
+  const hit = cyclesCache.get(vehicleno);
+  if (hit && Date.now() - hit.at < CYCLES_TTL_MS) return hit.value;
+  const iotSql = getIotSql();
+  const rows = await iotSql<Array<{ charged: number | null; since: string | null; readings: number }>>`
+    WITH r AS (
+      SELECT time, soc_pct - LAG(soc_pct) OVER (ORDER BY time) AS d
+      FROM telemetry_battery
+      WHERE vehicleno = ${vehicleno} AND soc_pct BETWEEN 0 AND 100
+    )
+    SELECT SUM(GREATEST(d, 0))::float AS charged, MIN(time) AS since, COUNT(*)::int AS readings FROM r
+  `;
+  const row = rows[0];
+  const value = row && row.readings > 1 && row.charged != null
+    ? { cycles: Math.round(Number(row.charged) / 100), since: row.since ? new Date(row.since) : null, readings: Number(row.readings) }
+    : null;
+  cyclesCache.set(vehicleno, { at: Date.now(), value });
+  return value;
+}
+
+/**
  * 24h CAN time series for a single vehicle (extracts SOC/V/I/temp from JSONB).
  * Used by the per-vehicle drawer and the LangGraph fetch_data tool.
  */

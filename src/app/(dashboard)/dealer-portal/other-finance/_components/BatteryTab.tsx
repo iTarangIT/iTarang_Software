@@ -14,8 +14,8 @@ import DeviceRequestSheet, { type DeviceContextView, type Eligibility } from './
 type Alert = { kind: string; label: string; severity: 'critical' | 'warning' | 'info'; detail?: string | null };
 type Snapshot = {
     serial: string | null; device_id: string | null; imei: string | null; model: string | null; vehicle_number: string | null; has_device: boolean; position_visible: boolean; registry_dealer: string | null;
-    source: 'vps' | 'crm' | 'none'; last_seen: string | null; freshness: { freshness: string; badge: string } | string; freshness_cell: string; soc_pct: number | null; soh_pct: number | null; soh_delta_30d: number | null; health_band: string; cycles: number | null; voltage_v: number | null; temp_c: number | null; bms_status: string | null;
-    location: { lat: number; lng: number; at: string | null } | null; today_km: number | null; trail: Array<{ lat: number; lng: number; at: string }>; alerts: Alert[]; stored_alerts: Array<{ rule: string; severity: string; triggered_at: string }>;
+    source: 'vps' | 'crm' | 'none'; last_seen: string | null; freshness: { freshness: string; badge: string } | string; freshness_cell: string; soc_pct: number | null; soh_pct: number | null; soh_delta_30d: number | null; health_band: string; cycles: number | null; cycles_source?: 'health' | 'estimated' | null; voltage_v: number | null; temp_c: number | null; bms_status: string | null;
+    location: { lat: number; lng: number; at: string | null } | null; today_km: number | null; km_day?: string | null; trail: Array<{ lat: number; lng: number; at: string }>; alerts: Alert[]; stored_alerts: Array<{ rule: string; severity: string; triggered_at: string }>;
     immobiliser: { state: 'on' | 'off' | 'unknown'; since: string | null; source: string };
 };
 type Req = { id: string; type: 'off' | 'on'; status: string; reason: string; note: string | null; created_at: string; expires_at: string; decided_at: string | null; decided_by_name: string | null; decision_reason: string | null; notice_sent_at: string | null; command_sent_at: string | null; acked_at: string | null; failed_reason: string | null; raised_via: string };
@@ -89,8 +89,13 @@ export default function BatteryTab({ planId, fileNo, onChanged }: { planId: stri
                         <Tele icon={<Activity className="h-4 w-4" />} label="Health (SoH)" value={b.soh_pct != null ? `${Math.round(b.soh_pct)}%` : '—'} sub={b.soh_delta_30d != null ? `${b.soh_delta_30d > 0 ? '+' : ''}${b.soh_delta_30d.toFixed(1)} pts / 30 d` : b.health_band === 'unknown' ? undefined : b.health_band} tone={b.health_band === 'poor' ? 'rose' : b.health_band === 'watch' ? 'amber' : 'emerald'} />
                         <Tele icon={<Thermometer className="h-4 w-4" />} label="Temperature" value={b.temp_c != null ? `${Math.round(b.temp_c)} °C` : '—'} tone={b.temp_c != null && b.temp_c > 55 ? 'rose' : 'blue'} />
                         <Tele icon={<Waves className="h-4 w-4" />} label="Voltage" value={b.voltage_v != null ? `${b.voltage_v.toFixed(1)} V` : '—'} />
-                        <Tele icon={<Gauge className="h-4 w-4" />} label="Cycles" value={b.cycles != null ? String(b.cycles) : '—'} />
-                        <Tele icon={<Navigation className="h-4 w-4" />} label="Today" value={b.today_km != null ? `${b.today_km.toFixed(0)} km` : '—'} sub={b.bms_status ? `BMS ${b.bms_status}` : undefined} />
+                        <Tele icon={<Gauge className="h-4 w-4" />} label="Cycles" value={b.cycles != null ? `${b.cycles_source === 'estimated' ? '≈ ' : ''}${b.cycles}` : '—'} sub={b.cycles_source === 'estimated' ? 'Estimated from charge data' : undefined} />
+                        {(() => {
+                            const isToday = !!b.km_day && b.km_day === new Date(Date.now() + 5.5 * 3_600_000).toISOString().slice(0, 10);
+                            const dayLabel = b.km_day ? new Date(b.km_day + 'T00:00:00Z').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' }) : null;
+                            const sub = [b.today_km != null && !isToday && dayLabel ? `on ${dayLabel} · no data today` : null, b.bms_status ? `BMS ${b.bms_status}` : null].filter(Boolean).join(' · ') || undefined;
+                            return <Tele icon={<Navigation className="h-4 w-4" />} label={b.today_km != null && !isToday ? 'Last day' : 'Today'} value={b.today_km != null ? `${b.today_km.toFixed(0)} km` : '—'} sub={sub} />;
+                        })()}
                     </div>
 
                     <div className="grid gap-3 lg:grid-cols-5">
