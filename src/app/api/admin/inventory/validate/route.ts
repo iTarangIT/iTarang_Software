@@ -14,6 +14,7 @@ import {
 import { normalizeDateCell } from "@/lib/inventory/date-normalize";
 import { formatZodErrors, getRowSchema, normalizeLegacyKeys, ValidatedRow } from "@/lib/inventory/validation";
 import { loadProductMasterBatch } from "@/lib/inventory/product-master";
+import { inventorySerialKey, stockSerial } from "@/lib/inventory/serial";
 import {
   baseValueMismatch,
   baseValueMismatchMessage,
@@ -95,8 +96,8 @@ export const POST = withErrorHandler(async (req: Request) => {
 
   const serials =
     assetType === "battery"
-      ? rawRows.map((r) => String(r.battery_id || "").trim()).filter(Boolean)
-      : rawRows.map((r) => String(r.serial_number || "").trim()).filter(Boolean);
+      ? rawRows.map((r) => stockSerial(r.battery_id)).filter(Boolean)
+      : rawRows.map((r) => stockSerial(r.serial_number)).filter(Boolean);
   const imeis =
     assetType === "battery"
       ? rawRows.map((r) => String(r.imei_id || "").trim()).filter(Boolean)
@@ -104,9 +105,9 @@ export const POST = withErrorHandler(async (req: Request) => {
 
   const existingSerials = serials.length
     ? await db
-        .select({ serial_number: inventory.serial_number })
+        .select({ serial_number: inventorySerialKey })
         .from(inventory)
-        .where(inArray(inventory.serial_number, serials))
+        .where(inArray(inventorySerialKey, serials))
     : [];
   const existingSerialSet = new Set(
     existingSerials.map((r) => r.serial_number).filter((s): s is string => !!s),
@@ -179,9 +180,9 @@ export const POST = withErrorHandler(async (req: Request) => {
 
       const serial =
         assetType === "battery"
-          ? String(data.battery_id || "").trim()
+          ? stockSerial(data.battery_id)
           : assetType === "charger"
-            ? String(data.serial_number || "").trim()
+            ? stockSerial(data.serial_number)
             : "";
       if (serial) {
         if (existingSerialSet.has(serial)) {
