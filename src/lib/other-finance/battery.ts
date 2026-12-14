@@ -54,11 +54,16 @@ export interface BatterySnapshot extends DeviceLink {
   soh_delta_30d: number | null;
   health_band: HealthBand;
   cycles: number | null;
+  /** "health" = the IoT health job / device; "estimated" = summed from SOC readings; null = none. */
+  cycles_source: "health" | "estimated" | null;
   voltage_v: number | null;
   temp_c: number | null;
   bms_status: string | null;
   location: { lat: number; lng: number; at: Date | null } | null;
+  /** Km for `km_day` — today when the feed is current, else the latest day with km (≤ 30 days back). */
   today_km: number | null;
+  /** YYYY-MM-DD the km above belongs to (null when there is none). */
+  km_day: string | null;
   /** Last 7 days, oldest first, ≤ 60 points. Empty when the position is hidden. */
   trail: Array<{ lat: number; lng: number; at: Date }>;
   alerts: BatteryAlert[];
@@ -127,6 +132,8 @@ interface VpsBits {
   health: import("@/lib/db/iot-queries").BatteryHealthRow | null;
   immobiliser: import("@/lib/db/iot-queries").ImmobilizerStateRow | null;
   today_km: number | null;
+  km_day: string | null;
+  est_cycles: number | null;
   open_alerts: import("@/lib/db/iot-queries").OpenAlert[];
 }
 
@@ -141,15 +148,20 @@ async function vpsBits(keys: string[], full: boolean): Promise<VpsBits | null> {
     safe(() => q.getSohDelta30d([key])),
     full ? safe(() => q.getBatteryHealth(key)) : Promise.resolve(null),
     safe(() => q.getImmobilizerState(key)),
-    full ? safe(() => q.getDailyKm([key], 1)) : Promise.resolve(null),
+    full ? safe(() => q.getLatestDailyKm([key], 30)) : Promise.resolve(null),
     safe(() => q.getOpenAlerts([key])),
   ]);
+  // No health-job cycle count on the IoT DB yet → estimate from the SOC readings (cached 6 h).
+  const est = full && health?.cycles_since_install == null ? await safe(() => q.getEstimatedCycles(key)) : null;
+  const latest = km?.[0] ?? null;
   return {
     state,
     soh_delta: delta?.[0]?.delta ?? null,
     health: health ?? null,
     immobiliser: immob ?? null,
-    today_km: km?.[0]?.km ?? null,
+    today_km: latest ? Math.round(latest.km * 10) / 10 : null,
+    km_day: latest ? latest.day.toISOString().slice(0, 10) : null,
+    est_cycles: est?.cycles ?? null,
     open_alerts: alerts ?? [],
   };
 }
@@ -202,14 +214,20 @@ export async function batterySnapshot(
   const soh_pct = st?.soh_pct ?? crm?.soh_percent ?? null;
   const temp_c = st?.pack_temp_c ?? num(crm?.temperature_c);
   const voltage_v = st?.pack_voltage ?? num(crm?.voltage_v);
-  const cycles = vps?.health?.cycles_since_install ?? crm?.charge_cycles ?? null;
+  const healthCycles = vps?.health?.cycles_since_install ?? crm?.charge_cycles ?? null;
+  const cycles = healthCycles ?? vps?.est_cycles ?? null;
+  const cycles_source: BatterySnapshot["cycles_source"] = healthCycles != null ? "health" : cycles != null ? "estimated" : null;
   let soh_delta_30d = vps?.soh_delta ?? null;
   if (soh_delta_30d == null && summaries.length > 1 && soh_pct != null) {
     const old = num(summaries[summaries.length - 1].max_soh);
     if (old != null) soh_delta_30d = Math.round((soh_pct - old) * 10) / 10;
   }
   const today = now.toISOString().slice(0, 10);
-  const today_km = vps?.today_km ?? num(summaries.find((s) => String(s.summary_date) === today)?.total_km) ?? null;
+  const crmToday = num(summaries.find((s) => String(s.summary_date) === today)?.total_km);
+  // Today's CRM summary wins over an older VPS day; otherwise the latest VPS day.
+  const useCrm = crmToday != null && vps?.km_day !== today;
+  const today_km = useCrm ? crmToday : vps?.today_km ?? crmToday ?? null;
+  const km_day = useCrm ? today : vps?.today_km != null ? vps.km_day : crmToday != null ? today : null;
 
   const outOfCity = stored.some((a) => /geo/i.test(a.rule)) || (vps?.open_alerts ?? []).some((a) => /geo|fence|city/i.test(a.alert_type));
   const alerts = deriveAlerts({ last_seen, soc_pct, soh_pct, temp_c, bms_status: crm?.bms_status ?? null, out_of_city: outOfCity }, now);
@@ -258,11 +276,13 @@ export async function batterySnapshot(
     soh_delta_30d,
     health_band: healthBand(soh_pct),
     cycles,
+    cycles_source,
     voltage_v,
     temp_c,
     bms_status: crm?.bms_status ?? null,
     location,
     today_km,
+    km_day,
     trail,
     alerts,
     stored_alerts: stored.map((a) => ({ rule: a.rule, severity: a.severity, triggered_at: a.triggered_at })),
