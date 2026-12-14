@@ -20,6 +20,7 @@ import {
 import { ASSET_TYPES, AssetType } from "@/lib/inventory/csv-templates";
 import { formatZodErrors, getRowSchema, normalizeLegacyKeys } from "@/lib/inventory/validation";
 import { inventoryPriceFields } from "@/lib/inventory/pricing";
+import { inventorySerialKey, stockSerial } from "@/lib/inventory/serial";
 import { notifyInventoryAssigned } from "@/lib/notifications";
 import { logInventoryEvent } from "@/lib/inventory/events";
 import {
@@ -138,9 +139,9 @@ export const POST = withErrorHandler(async (req: Request) => {
 
   const incomingSerials =
     assetType === "battery"
-      ? rows.map((r) => String(r.battery_id || "").trim()).filter(Boolean)
+      ? rows.map((r) => stockSerial(r.battery_id)).filter(Boolean)
       : assetType === "charger"
-        ? rows.map((r) => String(r.serial_number || "").trim()).filter(Boolean)
+        ? rows.map((r) => stockSerial(r.serial_number)).filter(Boolean)
         : [];
 
   const incomingImeis =
@@ -152,9 +153,9 @@ export const POST = withErrorHandler(async (req: Request) => {
     incomingSerials,
     (arr) =>
       db
-        .select({ serial_number: inventory.serial_number })
+        .select({ serial_number: inventorySerialKey })
         .from(inventory)
-        .where(inArray(inventory.serial_number, arr)),
+        .where(inArray(inventorySerialKey, arr)),
   );
 
   const existingSerialSet = new Set(
@@ -294,9 +295,9 @@ export const POST = withErrorHandler(async (req: Request) => {
 
     const serial =
       assetType === "battery"
-        ? String(r.battery_id || "").trim()
+        ? stockSerial(r.battery_id)
         : assetType === "charger"
-          ? String(r.serial_number || "").trim()
+          ? stockSerial(r.serial_number)
           : "";
 
     if (serial) {

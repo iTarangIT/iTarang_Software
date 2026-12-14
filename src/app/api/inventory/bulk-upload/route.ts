@@ -1,9 +1,11 @@
+import { inArray } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { inventory, inventoryUploadReports } from "@/lib/db/schema";
 import { requireAuth } from "@/lib/auth-utils";
 import { successResponse, withErrorHandler, generateId } from "@/lib/api-utils";
 import { priceInclusiveGst } from "@/lib/inventory/pricing";
+import { inventorySerialKey, stockSerial } from "@/lib/inventory/serial";
 import {
   ownDealerCodeOf,
   requireStockDealerAccount,
@@ -105,6 +107,26 @@ export const POST = withErrorHandler(async (req: Request) => {
         ? await loadProductMasterBatch("charger", masterKeys)
         : await loadProductMasterBatch("paraphernalia", masterKeys);
 
+  const serialOf = (r: (typeof rows)[number]): string | null =>
+    assetType === "battery"
+      ? stockSerial(r.battery_id ?? r.serial_number) || null
+      : assetType === "charger"
+        ? stockSerial(r.serial_number) || null
+        : null;
+
+  // Serials already in stock with ANY dealer, whatever letter case they were saved in.
+  const incomingSerials = [...new Set(rows.map(serialOf).filter((s): s is string => !!s))];
+  const existingSerials = new Set(
+    incomingSerials.length
+      ? (
+          await db
+            .select({ serial: inventorySerialKey })
+            .from(inventory)
+            .where(inArray(inventorySerialKey, incomingSerials))
+        ).map((r) => r.serial)
+      : [],
+  );
+
   for (let i = 0; i < rows.length; i++) {
     const rowNumber = i + 2;
     const r = rows[i];
@@ -112,12 +134,7 @@ export const POST = withErrorHandler(async (req: Request) => {
     try {
       const inventoryId = await generateId("INV");
 
-      const serial =
-        assetType === "battery"
-          ? clean(r.battery_id ?? r.serial_number)
-          : assetType === "charger"
-            ? clean(r.serial_number)
-            : null;
+      const serial = serialOf(r);
 
       if ((assetType === "battery" || assetType === "charger") && !serial) {
         results.skipped++;
@@ -126,6 +143,17 @@ export const POST = withErrorHandler(async (req: Request) => {
           field: assetType === "battery" ? "battery_id" : "serial_number",
           code: "SERIAL_REQUIRED",
           message: "Serial number is required.",
+        });
+        continue;
+      }
+
+      if (serial && existingSerials.has(serial)) {
+        results.skipped++;
+        results.errors.push({
+          row: rowNumber,
+          field: assetType === "battery" ? "battery_id" : "serial_number",
+          code: "DUPLICATE_SERIAL",
+          message: `Serial '${serial}' is already in stock or repeated in this file.`,
         });
         continue;
       }
@@ -238,6 +266,7 @@ export const POST = withErrorHandler(async (req: Request) => {
         })
         .returning({ id: inventory.id });
 
+      if (serial) existingSerials.add(serial);
       results.imported++;
       results.insertedIds.push(created.id);
     } catch (error: any) {
