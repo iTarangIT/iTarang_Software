@@ -7,6 +7,7 @@ import {
   CalendarCheck,
   LayoutDashboard,
   Store,
+  Building2,
   UserPlus,
   ShoppingCart,
   Users,
@@ -1447,6 +1448,9 @@ const roleNavigation: Record<string, any[]> = {
         },
         // E-358 — every dealer account, each with its account quotations.
         { id: "partner-my-dealers", label: "My dealers", icon: Store, href: "/my-dealers" },
+        // 15 Dec — every dealer and every customer's KYC: view and download only.
+        { id: "partner-dealer-directory", label: "Dealer directory", icon: Building2, href: "/partner/dealers" },
+        { id: "partner-customer-kyc", label: "Customer KYC", icon: ShieldCheck, href: "/partner/customer-kyc" },
         // 5 Dec — every ASM's PJP changes, by date / dealer / type, with CSV.
         { id: "partner-pjp-team", label: "Team PJP", icon: CalendarCheck, href: "/leads/team/pjp/summary" },
         { id: "partner-pjp-tracking", label: "PJP tracking", icon: CalendarCheck, href: "/leads/team/pjp" },
