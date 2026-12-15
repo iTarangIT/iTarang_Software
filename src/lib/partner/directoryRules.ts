@@ -12,28 +12,35 @@ export type Tone = "good" | "wait" | "bad" | "idle";
 
 // ── dealers ─────────────────────────────────────────────────────────────────
 
-export const DEALER_STATUSES = ["active", "in_review", "correction", "rejected", "inactive"] as const;
+export const DEALER_STATUSES = ["active", "pending_review", "agreement_completed", "correction", "rejected", "inactive"] as const;
 export type DealerStatus = (typeof DEALER_STATUSES)[number];
 
 export const DEALER_STATUS_LABEL: Record<DealerStatus, string> = {
     active: "Active",
-    in_review: "In review",
+    pending_review: "Pending review",
+    agreement_completed: "Agreement completed",
     correction: "Correction asked",
     rejected: "Rejected",
     inactive: "Inactive",
 };
 export const DEALER_STATUS_TONE: Record<DealerStatus, Tone> = {
     active: "good",
-    in_review: "wait",
+    pending_review: "wait",
+    agreement_completed: "wait",
     correction: "wait",
     rejected: "bad",
     inactive: "idle",
 };
 
-/** An open account decides; without one, the onboarding application does. */
+/**
+ * An open account decides; without one, the onboarding application does.
+ * "Pending review" is the same set as that card on Admin → Dealer Verification,
+ * which leaves out dealers whose agreement is complete.
+ */
 export function dealerStatus(input: {
     accountStatus?: string | null;
     onboardingStatus?: string | null;
+    reviewStatus?: string | null;
 }): DealerStatus {
     const account = (input.accountStatus ?? "").trim().toLowerCase();
     const app = (input.onboardingStatus ?? "").trim().toLowerCase();
@@ -41,7 +48,8 @@ export function dealerStatus(input: {
     if (app === "correction_requested") return "correction";
     if (app === "rejected") return "rejected";
     if (account || app === "withdrawn") return "inactive";
-    return "in_review";
+    const review = (input.reviewStatus ?? "").trim().toLowerCase();
+    return review === "agreement_completed" ? "agreement_completed" : "pending_review";
 }
 
 export type PartnerDealerRow = {

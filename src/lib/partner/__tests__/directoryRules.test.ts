@@ -29,7 +29,11 @@ describe("partner directory rules", () => {
         expect(dealerStatus({ accountStatus: "active", onboardingStatus: "correction_requested" })).toBe("active");
         expect(dealerStatus({ accountStatus: "inactive", onboardingStatus: "correction_requested" })).toBe("correction");
         expect(dealerStatus({ accountStatus: "inactive", onboardingStatus: "approved" })).toBe("inactive");
-        expect(dealerStatus({ onboardingStatus: "submitted" })).toBe("in_review");
+        expect(dealerStatus({ onboardingStatus: "submitted" })).toBe("pending_review");
+        expect(dealerStatus({ onboardingStatus: "submitted", reviewStatus: "agreement_in_progress" })).toBe("pending_review");
+        expect(dealerStatus({ onboardingStatus: "submitted", reviewStatus: "agreement_completed" })).toBe("agreement_completed");
+        expect(dealerStatus({ onboardingStatus: "correction_requested", reviewStatus: "agreement_completed" })).toBe("correction");
+        expect(dealerStatus({ accountStatus: "active", onboardingStatus: "approved", reviewStatus: "agreement_completed" })).toBe("active");
         expect(dealerStatus({ onboardingStatus: "rejected" })).toBe("rejected");
     });
 
@@ -43,7 +47,7 @@ describe("partner directory rules", () => {
     });
 
     it("filters combine", () => {
-        const rows = [dealer({}), dealer({ id: "D2", name: "Anand EV", state: "BIHAR", status: "in_review" })];
+        const rows = [dealer({}), dealer({ id: "D2", name: "Anand EV", state: "BIHAR", status: "pending_review" })];
         expect(filterDealers(rows, { q: "shree" }).map((r) => r.id)).toEqual(["D1"]);
         expect(filterDealers(rows, { state: "bihar" }).map((r) => r.id)).toEqual(["D2"]);
         expect(filterDealers(rows, { state: "bihar", status: "active" })).toEqual([]);
