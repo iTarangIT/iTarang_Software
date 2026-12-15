@@ -106,6 +106,19 @@ export const FINANCE_FILE_ROLES = ["admin", "ceo", "finance_controller"] as cons
  */
 export const BUYBACK_FILE_ROLES = ["admin", "ceo", "sales_head", "partner"] as const;
 
+/**
+ * 15 Dec 2026 (user): the partner login views and downloads every dealer's
+ * onboarding papers and signed agreement, and every customer's KYC files
+ * (/partner/dealers, /partner/customer-kyc). Read only, and only these kinds:
+ * recordings, bills, the NBFC store and Aadhaar autofill scans stay closed.
+ */
+export const PARTNER_DIRECTORY_FILE_ROLES = ["partner"] as const;
+const PARTNER_DIRECTORY_FILE_KINDS: readonly FileKind["kind"][] = [
+    "customer_lead",
+    "dealer_onboarding",
+    "dealer_agreement",
+];
+
 /** May this role open buyback files without being the requesting dealer? */
 export function isBuybackFileRole(role: string | null | undefined): boolean {
     return (BUYBACK_FILE_ROLES as readonly string[]).includes((role ?? "").toLowerCase());
@@ -425,6 +438,8 @@ export function mayOpenFile(viewer: FileViewer, file: FileKind, facts: FileFacts
     // owning the dealer's account no longer lets them in (customer KYC,
     // consent, Aadhaar scans, the NBFC store's per-lead and FI / video KYC files).
     const ownsAccountForKyc = ownsAccount && !(NO_CUSTOMER_KYC_ROLES as readonly string[]).includes(role);
+
+    if (has(PARTNER_DIRECTORY_FILE_ROLES, role) && PARTNER_DIRECTORY_FILE_KINDS.includes(file.kind)) return true;
 
     switch (file.kind) {
         case "dealer_lead_attachment":
