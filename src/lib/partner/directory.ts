@@ -97,6 +97,7 @@ function shapeDealer(
         status: dealerStatus({
             accountStatus: text(account?.status),
             onboardingStatus: text(app?.onboarding_status),
+            reviewStatus: text(app?.review_status),
         }),
         finance_enabled: app?.finance_enabled === true,
         salesperson: text(app?.sales_manager_name),
@@ -108,7 +109,7 @@ function shapeDealer(
 const APPLICATION_COLUMNS = sql`
     a.id::text AS id, a.dealer_code, a.company_name, a.company_type, a.dealer_type, a.gst_number,
     a.owner_name, a.owner_phone, a.owner_email, a.city, a.state, a.pincode, a.business_address,
-    a.onboarding_status, a.finance_enabled, a.sales_manager_name, a.submitted_at, a.approved_at, a.updated_at,
+    a.onboarding_status, a.review_status, a.finance_enabled, a.sales_manager_name, a.submitted_at, a.approved_at, a.updated_at,
     a.provider_raw_response #> '{submissionSnapshot,gstAddresses,principal}' AS gst_principal`;
 
 export async function listPartnerDealers(): Promise<PartnerDealerRow[]> {
@@ -147,9 +148,12 @@ export async function listPartnerDealers(): Promise<PartnerDealerRow[]> {
         ];
         mine.forEach((a) => used.add(a.id));
         const app = pickApplication(mine);
+        // An account opened without an application (demo, test and our own
+        // accounts) is left out, so the list matches Dealer Verification.
+        if (!app) continue;
         out.push(
             shapeDealer(acc, app, {
-                documents: app ? (docCount.get(app.id) ?? 0) : 0,
+                documents: docCount.get(app.id) ?? 0,
                 ...(custCount.get(acc.id) ?? { customers: 0, kyc_approved: 0 }),
             }),
         );
