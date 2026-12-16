@@ -10,7 +10,10 @@ module.exports = {
       // bundled standalone server.js directly — `next start` is incompatible with
       // output: "standalone" in next.config.ts.
       script: "node",
-      args: "current/server.js",
+      // Heap ceiling lives in `args` (not `node_args`) on purpose: the deploy's hash
+      // guard only watches script/args/env/cwd, so this change forces pm2
+      // delete+start and the new max_memory_restart below is read with it.
+      args: "--max-old-space-size=1024 current/server.js",
       instances: 1,
       exec_mode: "fork",
       env: {
@@ -40,7 +43,9 @@ module.exports = {
         // src/lib/runtime/liveSite.ts.
         LIVE_SITE: "1",
       },
-      max_memory_restart: "900M",
+      // 2026-12-16: at 900M pm2 killed the live CRM 20 times in 36 minutes (945-1090
+      // MB at each kill), each one an nginx 502 for users. Same values as sandbox.
+      max_memory_restart: "1400M",
       // Give Next 8s to close its listener gracefully before SIGKILL. The
       // default 1.6s isn't enough — partial shutdowns leak the port and the
       // next restart EADDRINUSEs, which leaves the old process serving
