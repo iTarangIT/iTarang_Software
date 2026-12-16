@@ -330,7 +330,7 @@ export const GET = withErrorHandler(async (req: Request) => {
 
   // ?ids_only=1 — every id matching these filters, for "select all N matching".
   // Returned on its own: the caller wants ids to feed a bulk action, not rows,
-  // and materialising 5,000 joined rows (plus the visit LATERAL and both user
+  // and materialising thousands of joined rows (plus the visit LATERAL and both user
   // joins) to throw away every column but one would be pure waste.
   if (searchParams.get("ids_only") === "1") {
     const ids = await fetchLeadListIds(filters, undefined, sort);

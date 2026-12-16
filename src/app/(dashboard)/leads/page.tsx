@@ -1735,7 +1735,7 @@ export default function LeadsUnifiedPage() {
           setLeadsPage(1);
         }
         // Only a cap if it actually bit — asking for 65 out of 3,255 is not
-        // capped just because the id fetch stops at 5,000.
+        // capped just because the id fetch has a limit.
         setSelectionCap(take.length < n && data.capped ? data.cap : null);
         if (take.length < n) {
           toast.success(

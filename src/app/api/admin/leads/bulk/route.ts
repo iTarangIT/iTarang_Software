@@ -31,7 +31,7 @@ import { buildLeadTracking } from "@/lib/leads/tracking";
 import { trackingCsvResponse } from "@/lib/leads/trackingCsv";
 import { reactivateLead } from "@/lib/leads/reactivation";
 import { canReactivateLead, canReassignToIsr } from "@/lib/leads/access";
-import { assignLeadOwner, resolveAssignTarget } from "@/lib/leads/assignOwner";
+import { assignLeadOwner, resolveAssignTarget, type AssignOutcome, type AssignTarget } from "@/lib/leads/assignOwner";
 import { notifyLeadsReassigned, notifyLeadsReturned } from "@/lib/leads/newOwnerNotice";
 import {
     LOST_REASON,
@@ -41,6 +41,7 @@ import {
 import { checkStatusMove } from "@/lib/lifecycle/statusRules";
 import { BusinessTypeSchema } from "@/lib/leads/businessType";
 import { exportsOwnLeadsOnly, logDataDownload } from "@/lib/exports/downloadLog";
+import { progressStreamResponse, type OnProgress } from "@/lib/api/progressStream";
 
 export const dynamic = "force-dynamic";
 // 300, not 60: export_touchpoints may assemble a workbook for up to 5,000 leads
@@ -50,6 +51,13 @@ export const maxDuration = 300;
 // ⚠ MUST stay equal to LEADS_BULK_ROLES in src/lib/leads/access.ts — that list
 // decides whether the bulk bar renders, this one decides whether it works.
 const MUTATE_ROLES = ["admin", "sales_head", "ceo", "partner"];
+
+// Files are built in memory in one go, so exports keep a limit. The other
+// actions work through the selection LOAD_BATCH leads at a time: no limit.
+const EXPORT_MAX_LEADS = 5000;
+const LOAD_BATCH = 200;
+// This many leads failing in a row means the database is down, not the leads.
+const MAX_FAILURES_IN_A_ROW = 5;
 
 const BodySchema = z.object({
     action: z.enum([
@@ -62,7 +70,7 @@ const BodySchema = z.object({
         "export_tracking",
         "set_business_type",
     ]),
-    lead_ids: z.array(z.string().min(1)).min(1).max(5000),
+    lead_ids: z.array(z.string().min(1)).min(1),
     target_user_id: z.string().min(1).optional(),
     lost_reason: z.enum(LOST_REASON).optional(),
     reason: z.string().trim().max(2000).optional(),
@@ -71,7 +79,20 @@ const BodySchema = z.object({
     confirmed_high_impact: z.boolean().optional(),
     // set_business_type only. null clears the type ("Not set").
     business_type: BusinessTypeSchema.nullable().optional(),
+    // true = answer as a progress stream (progressStream.ts). The bulk bar sets
+    // it; one-lead callers get the plain JSON answer.
+    stream: z.boolean().optional(),
 });
+
+type LeadRow = { id: string; lead_status: string | null; current_owner_id: string | null };
+
+/** The lead is already on this person's queue, so a bulk reassign has nothing to do. */
+function alreadyWith(lead: LeadRow, target: AssignTarget): boolean {
+    if (lead.current_owner_id !== target.id) return false;
+    const status = lead.lead_status as LeadStatus | null;
+    if (target.role === "asm") return status === "Transferred_to_ASM";
+    return !!status && isOpen(status) && status !== "New_Unassigned" && status !== "Transferred_to_ASM";
+}
 
 function csvEscape(v: unknown): string {
     const s = v == null ? "" : String(v);
@@ -81,7 +102,7 @@ function csvEscape(v: unknown): string {
 export const POST = withErrorHandler(async (req: Request) => {
     const user = await requireRole(MUTATE_ROLES);
     const body = BodySchema.parse(await req.json());
-    const ids = body.lead_ids;
+    const ids = [...new Set(body.lead_ids)];
     // ID 158: Reactivate has its own, narrower list (admin, sales_head, ceo).
     // MUTATE_ROLES stays as it is — it also gates Reassign, Mark Lost, Export.
     if (body.action === "reactivate" && !canReactivateLead(user.role)) {
@@ -96,6 +117,12 @@ export const POST = withErrorHandler(async (req: Request) => {
         body.action === "export" ||
         body.action === "export_touchpoints" ||
         body.action === "export_tracking";
+    if (isExport && ids.length > EXPORT_MAX_LEADS) {
+        return errorResponse(
+            `An export takes up to ${EXPORT_MAX_LEADS.toLocaleString("en-IN")} leads at a time. Select fewer, or use Download on the Leads page.`,
+            400,
+        );
+    }
     const ownOnly = isExport && exportsOwnLeadsOnly(user.role);
     let exportIds = ids;
     if (ownOnly) {
@@ -196,18 +223,22 @@ export const POST = withErrorHandler(async (req: Request) => {
             );
         }
         try {
-            const updated = (await db.execute<{ id: string }>(sql`
-                UPDATE dealer_leads
-                   SET business_type = ${body.business_type},
-                       updated_at = NOW()
-                 WHERE id IN ${ids}
-                   AND is_active IS NOT FALSE
-                RETURNING id
-            `)) as unknown as { id: string }[];
+            let updated = 0;
+            for (let i = 0; i < ids.length; i += 5000) {
+                const rows = (await db.execute<{ id: string }>(sql`
+                    UPDATE dealer_leads
+                       SET business_type = ${body.business_type},
+                           updated_at = NOW()
+                     WHERE id IN ${ids.slice(i, i + 5000)}
+                       AND is_active IS NOT FALSE
+                    RETURNING id
+                `)) as unknown as { id: string }[];
+                updated += rows.length;
+            }
             return successResponse({
                 ok: true,
-                affected: updated.length,
-                skipped: ids.length - updated.length,
+                affected: updated,
+                skipped: ids.length - updated,
             });
         } catch (e) {
             const err = e as { message?: string; cause?: { message?: string } };
@@ -222,248 +253,312 @@ export const POST = withErrorHandler(async (req: Request) => {
         }
     }
 
-    // Load the selected leads' current state.
-    const leads = (await db.execute<{
-        id: string;
-        lead_status: string | null;
-        current_owner_id: string | null;
-    }>(sql`
-        SELECT id, lead_status, current_owner_id FROM dealer_leads WHERE id IN ${ids}
-    `)) as unknown as { id: string; lead_status: string | null; current_owner_id: string | null }[];
-
-    let affected = 0;
-    let skipped = 0;
-    // Of `skipped`: Won leads a bulk Mark Lost left alone (ID 115).
-    let skippedWon = 0;
-    // Of `skipped`: Awaiting-field-visit leads a reassign left with the ASM (ID 121).
-    let skippedVisitBooked = 0;
-    // Of `skipped`: Won leads a reassign refused to give to an ASM (ID 179).
-    let skippedWonToAsm = 0;
-    // ID 233: why each skipped lead was left alone, in words, for the yellow
-    // warning on the screen ({ "Already Lost": 2, ... }).
-    const skipReasons: Record<string, number> = {};
-    const skipFor = (why: string) => {
-        skipped++;
-        skipReasons[why] = (skipReasons[why] ?? 0) + 1;
-    };
-    const reactivated: Array<{ id: string } & Awaited<ReturnType<typeof reactivateLead>>> = [];
-
-    if (body.action === "reassign") {
-        if (!body.target_user_id) {
-            return errorResponse("target_user_id is required to reassign.", 400);
-        }
-        const resolved = await resolveAssignTarget(body.target_user_id);
-        if (!resolved.ok) {
-            return errorResponse(resolved.message, resolved.status);
-        }
-        const target = resolved.target;
-        // ID 179 (Kartik, 18 Oct): Reassign to ISR is Admin, Sales Head and
-        // CEO only — the partner login keeps Reassign to other roles.
-        if (target.role === "inside_sales_rep" && !canReassignToIsr(user.role)) {
-            return errorResponse("Only Admin, Sales Head or CEO can reassign a lead to an inside sales rep.", 403);
-        }
-        const remarks = body.reason ?? "Bulk reassign (admin).";
-        // 12 Oct: the new owner is told (bell → opens the lead on their page).
-        const reassignedIds: string[] = [];
-
-        // Reassign isn't just "swap the owner": for the lead to actually land
-        // on the new owner's workspace, both asm_id (for ASMs) and lead_status
-        // need to match what those queues filter on. That role-dependent
-        // sequence now lives in assignLeadOwner() — shared with the NeoDove
-        // push, which needs byte-identical semantics so a lead handed to a
-        // calling campaign lands on the same queue an admin reassign would put
-        // it on. See src/lib/leads/assignOwner.ts for the full rationale.
-        for (const lead of leads) {
-            const outcome = await assignLeadOwner({
-                leadId: lead.id,
-                fromStatus: lead.lead_status as LeadStatus | null,
-                target,
-                actorId: user.id,
-                actorRole: user.role,
-                remarks,
-            });
-            // ID 121: an Awaiting-field-visit lead stays with the ASM while a
-            // visit is booked. One lead (drawer, Converted card) → the reason
-            // as an error, so the screen does not say "reassigned".
-            if (outcome.path === "handback_blocked") {
-                if (leads.length === 1) return errorResponse(outcome.blockedReason ?? "The ASM has a visit booked.", 409);
-                skipped++;
-                skippedVisitBooked++;
-                continue;
+    const run = async (onProgress: OnProgress): Promise<Response> => {
+        // The selected leads, read LOAD_BATCH at a time just before they are worked
+        // on: a long run must not act on a status read minutes ago. `found` = how
+        // many exist; progress is reported after each lead.
+        let found = 0;
+        async function* selectedLeads() {
+            let done = 0;
+            for (let i = 0; i < ids.length; i += LOAD_BATCH) {
+                const batch = ids.slice(i, i + LOAD_BATCH);
+                const rows = (await db.execute<LeadRow>(sql`
+                    SELECT id, lead_status, current_owner_id FROM dealer_leads WHERE id IN ${batch}
+                `)) as unknown as LeadRow[];
+                found += rows.length;
+                for (const row of rows) {
+                    yield row;
+                    onProgress(++done, ids.length);
+                }
             }
-            // ID 179: a Won lead is never given to an ASM (Transfer to ASM is
-            // hidden on Won; this closes the reassign route to the same move).
-            if (outcome.path === "asm_blocked") {
-                if (leads.length === 1) return errorResponse(outcome.blockedReason ?? "A Won lead can't be given to an ASM.", 409);
-                skipped++;
-                skippedWonToAsm++;
-                continue;
-            }
-            if (outcome.assigned) reassignedIds.push(lead.id);
-            affected++;
         }
-        await notifyLeadsReassigned({
-            leadIds: reassignedIds,
-            targetUserId: body.target_user_id,
-            actorId: user.id,
-            reason: body.reason ?? null,
-            // ID 179: each rep a lead was taken from hears where it went.
-            fromOwners: Object.fromEntries(leads.map((l) => [l.id, l.current_owner_id])),
-        });
-        // One row for the batch as a whole ("who moved these 400 leads, when,
-        // to whom"). The per-lead touchpoints written by assignLeadOwner stay
-        // the source of truth, so a failure here is logged, never surfaced.
-        try {
-            await db.insert(auditLogs).values({
-                id: await generateId("AUDIT", auditLogs),
-                entity_type: "dealer_leads_bulk",
-                entity_id: target.id,
-                action: "bulk_reassign",
-                performed_by: user.id,
-                new_data: {
-                    target_user_id: target.id,
-                    target_role: target.role,
-                    requested: leads.length,
-                    affected,
-                    skipped_visit_booked: skippedVisitBooked,
-                    skipped_won_to_asm: skippedWonToAsm,
-                    reason: body.reason ?? null,
-                    lead_ids: leads.map((l) => l.id),
-                },
-            });
-        } catch (e) {
-            console.error("[bulk reassign] batch audit row failed", e);
-        }
-    } else if (body.action === "mark_lost") {
-        if (!body.lost_reason) {
-            return errorResponse("lost_reason is required to mark lost.", 400);
-        }
-        // ID 57 — a lead is lost the same way from every entry point: the
-        // single-lead Mark Lost rules (notes for "other", the competitor for
-        // "lost to competition", an explicit confirmation for a high-impact
-        // reason) and its side effects (competitor name stored, a closed
-        // business excluded from the AI dialer) through the one writer.
-        const lost = {
-            reason: body.lost_reason,
-            notes: body.reason ?? null,
-            confirmedHighImpact: body.confirmed_high_impact,
-            competitorName: body.competitor_name ?? null,
+        const single = ids.length === 1;
+
+        let affected = 0;
+        let skipped = 0;
+        // Of `skipped`: Won leads a bulk Mark Lost left alone (ID 115).
+        let skippedWon = 0;
+        // Of `skipped`: Awaiting-field-visit leads a reassign left with the ASM (ID 121).
+        let skippedVisitBooked = 0;
+        // Of `skipped`: Won leads a reassign refused to give to an ASM (ID 179).
+        let skippedWonToAsm = 0;
+        // ID 233: why each skipped lead was left alone, in words, for the yellow
+        // warning on the screen ({ "Already Lost": 2, ... }).
+        const skipReasons: Record<string, number> = {};
+        let failuresInARow = 0;
+        const skipFor = (why: string) => {
+            skipped++;
+            failuresInARow = 0;
+            skipReasons[why] = (skipReasons[why] ?? 0) + 1;
         };
-        try {
-            // ID 233: the role check (test_lead) is part of the same rules.
-            checkMarkLost({ ...lost, actor: { id: user.id, role: user.role } });
-        } catch (err) {
-            if (
-                err instanceof LostNotesRequiredError ||
-                err instanceof HighImpactUnconfirmedError ||
-                err instanceof CompetitorRequiredError
-            ) {
-                return errorResponse(err.message, 400);
+        // One lead that cannot be written must not stop the rest of a long run. It
+        // is logged and counted; a single-lead call still gets the error itself.
+        const failFor = (leadId: string, err: unknown) => {
+            if (single || failuresInARow + 1 >= MAX_FAILURES_IN_A_ROW) throw err;
+            console.error(`[bulk ${body.action}] lead ${leadId} failed`, err);
+            const inARow = failuresInARow + 1;
+            skipFor("Could not be updated, try again");
+            failuresInARow = inARow;
+        };
+        const reactivated: Array<{ id: string } & Awaited<ReturnType<typeof reactivateLead>>> = [];
+
+        if (body.action === "reassign") {
+            if (!body.target_user_id) {
+                return errorResponse("target_user_id is required to reassign.", 400);
             }
-            if (err instanceof TestLeadRoleError) return errorResponse(err.message, 403);
-            throw err;
-        }
-        for (const lead of leads) {
-            const status = lead.lead_status as LeadStatus | null;
-            // ID 233: a lead with NO status (broken imports, test rows) is open
-            // and can be closed, the same as Mark Lost one at a time.
-            if (status && !isOpen(status)) {
-                skipFor(status === "Lost" ? "Already Lost" : `Already closed (${status.replace(/_/g, " ")})`);
-                continue;
+            const resolved = await resolveAssignTarget(body.target_user_id);
+            if (!resolved.ok) {
+                return errorResponse(resolved.message, resolved.status);
             }
-            // ID 115: ask the status guard BEFORE writing. A Won lead is open
-            // but can be marked Lost only through the onboarding drop-out
-            // review, so the writer refuses it — and a refusal thrown mid-loop
-            // left the leads before it Lost and the rest untouched. It is
-            // skipped and counted instead, and the batch carries on.
-            if (!checkStatusMove({ from: status, to: "Lost", event: "mark_lost" }).ok) {
-                if (status === "Won") {
-                    skippedWon++;
-                    skipFor("Won (close it from the onboarding drop-out review)");
-                } else {
-                    skipFor("This status cannot go to Lost");
-                }
-                continue;
+            const target = resolved.target;
+            // ID 179 (Kartik, 18 Oct): Reassign to ISR is Admin, Sales Head and
+            // CEO only — the partner login keeps Reassign to other roles.
+            if (target.role === "inside_sales_rep" && !canReassignToIsr(user.role)) {
+                return errorResponse("Only Admin, Sales Head or CEO can reassign a lead to an inside sales rep.", 403);
             }
+            const remarks = body.reason ?? "Bulk reassign (admin).";
+            // 12 Oct: the new owner is told (bell → opens the lead on their page).
+            const reassignedIds: string[] = [];
+            const fromOwners: Record<string, string | null> = {};
+
+            // Reassign isn't just "swap the owner": for the lead to actually land
+            // on the new owner's workspace, both asm_id (for ASMs) and lead_status
+            // need to match what those queues filter on. That role-dependent
+            // sequence now lives in assignLeadOwner() — shared with the NeoDove
+            // push, which needs byte-identical semantics so a lead handed to a
+            // calling campaign lands on the same queue an admin reassign would put
+            // it on. See src/lib/leads/assignOwner.ts for the full rationale.
+            // A run that has to stop part-way still tells people about, and
+            // audits, the leads it did move — so the error waits until after.
+            let stopped: unknown = null;
             try {
-                await markLeadLost({
-                    leadId: lead.id,
-                    actor: { id: user.id, role: user.role },
-                    ...lost,
-                    notes: body.reason ?? "Bulk mark lost (admin).",
-                    closingRole: "admin",
-                });
-            } catch (err) {
-                // The status was read before the loop; a lead marked Won (or
-                // closed) since then is refused by the writer on its locked
-                // row. Each lead is its own transaction, so that one is left
-                // as it was and the rest of the batch still runs.
-                if (err instanceof StatusGuardError) {
-                    skipFor("Changed by someone else meanwhile");
-                    continue;
+                for await (const lead of selectedLeads()) {
+                    // Pressing Confirm again after a run that was cut short must not
+                    // write a second touchpoint on the leads it already moved.
+                    if (!single && alreadyWith(lead, target)) {
+                        skipFor(`Already with ${target.name ?? "this person"}`);
+                        continue;
+                    }
+                    let outcome: AssignOutcome;
+                    try {
+                        outcome = await assignLeadOwner({
+                            leadId: lead.id,
+                            fromStatus: lead.lead_status as LeadStatus | null,
+                            target,
+                            actorId: user.id,
+                            actorRole: user.role,
+                            remarks,
+                        });
+                    } catch (err) {
+                        failFor(lead.id, err);
+                        continue;
+                    }
+                    // ID 121: an Awaiting-field-visit lead stays with the ASM while a
+                    // visit is booked. One lead (drawer, Converted card) → the reason
+                    // as an error, so the screen does not say "reassigned".
+                    if (outcome.path === "handback_blocked") {
+                        if (single) return errorResponse(outcome.blockedReason ?? "The ASM has a visit booked.", 409);
+                        skipFor("Kept with the ASM, a visit is booked (cancel or complete it first)");
+                        skippedVisitBooked++;
+                        continue;
+                    }
+                    // ID 179: a Won lead is never given to an ASM (Transfer to ASM is
+                    // hidden on Won; this closes the reassign route to the same move).
+                    if (outcome.path === "asm_blocked") {
+                        if (single) return errorResponse(outcome.blockedReason ?? "A Won lead can't be given to an ASM.", 409);
+                        skipFor("Won, cannot be given to an ASM");
+                        skippedWonToAsm++;
+                        continue;
+                    }
+                    if (outcome.assigned) {
+                        reassignedIds.push(lead.id);
+                        fromOwners[lead.id] = lead.current_owner_id;
+                    }
+                    affected++;
+                    failuresInARow = 0;
                 }
+            } catch (err) {
+                if (affected === 0) throw err;
+                console.error("[bulk reassign] stopped part-way", err);
+                stopped = err;
+            }
+            await notifyLeadsReassigned({
+                leadIds: reassignedIds,
+                targetUserId: body.target_user_id,
+                actorId: user.id,
+                reason: body.reason ?? null,
+                // ID 179: each rep a lead was taken from hears where it went.
+                fromOwners,
+            });
+            // One row for the batch as a whole ("who moved these 400 leads, when,
+            // to whom"). The per-lead touchpoints written by assignLeadOwner stay
+            // the source of truth, so a failure here is logged, never surfaced.
+            try {
+                await db.insert(auditLogs).values({
+                    id: await generateId("AUDIT", auditLogs),
+                    entity_type: "dealer_leads_bulk",
+                    entity_id: target.id,
+                    action: "bulk_reassign",
+                    performed_by: user.id,
+                    new_data: {
+                        target_user_id: target.id,
+                        target_role: target.role,
+                        requested: found,
+                        affected,
+                        skipped_visit_booked: skippedVisitBooked,
+                        skipped_won_to_asm: skippedWonToAsm,
+                        reason: body.reason ?? null,
+                        lead_ids: ids,
+                    },
+                });
+            } catch (e) {
+                console.error("[bulk reassign] batch audit row failed", e);
+            }
+            if (stopped) {
+                return errorResponse(
+                    `Stopped after ${affected} leads were reassigned. Those are saved. Refresh the list, then run the rest again.`,
+                    500,
+                );
+            }
+        } else if (body.action === "mark_lost") {
+            if (!body.lost_reason) {
+                return errorResponse("lost_reason is required to mark lost.", 400);
+            }
+            // ID 57 — a lead is lost the same way from every entry point: the
+            // single-lead Mark Lost rules (notes for "other", the competitor for
+            // "lost to competition", an explicit confirmation for a high-impact
+            // reason) and its side effects (competitor name stored, a closed
+            // business excluded from the AI dialer) through the one writer.
+            const lost = {
+                reason: body.lost_reason,
+                notes: body.reason ?? null,
+                confirmedHighImpact: body.confirmed_high_impact,
+                competitorName: body.competitor_name ?? null,
+            };
+            try {
+                // ID 233: the role check (test_lead) is part of the same rules.
+                checkMarkLost({ ...lost, actor: { id: user.id, role: user.role } });
+            } catch (err) {
+                if (
+                    err instanceof LostNotesRequiredError ||
+                    err instanceof HighImpactUnconfirmedError ||
+                    err instanceof CompetitorRequiredError
+                ) {
+                    return errorResponse(err.message, 400);
+                }
+                if (err instanceof TestLeadRoleError) return errorResponse(err.message, 403);
                 throw err;
             }
-            affected++;
-        }
-    } else if (body.action === "push_to_ai") {
-        // BRD §0.2 — only Lost leads enter the AI re-engagement queue.
-        for (const lead of leads) {
-            if (lead.lead_status !== "Lost") {
-                skipped++;
-                continue;
+            for await (const lead of selectedLeads()) {
+                const status = lead.lead_status as LeadStatus | null;
+                // ID 233: a lead with NO status (broken imports, test rows) is open
+                // and can be closed, the same as Mark Lost one at a time.
+                if (status && !isOpen(status)) {
+                    skipFor(status === "Lost" ? "Already Lost" : `Already closed (${status.replace(/_/g, " ")})`);
+                    continue;
+                }
+                // ID 115: ask the status guard BEFORE writing. A Won lead is open
+                // but can be marked Lost only through the onboarding drop-out
+                // review, so the writer refuses it — and a refusal thrown mid-loop
+                // left the leads before it Lost and the rest untouched. It is
+                // skipped and counted instead, and the batch carries on.
+                if (!checkStatusMove({ from: status, to: "Lost", event: "mark_lost" }).ok) {
+                    if (status === "Won") {
+                        skippedWon++;
+                        skipFor("Won (close it from the onboarding drop-out review)");
+                    } else {
+                        skipFor("This status cannot go to Lost");
+                    }
+                    continue;
+                }
+                try {
+                    await markLeadLost({
+                        leadId: lead.id,
+                        actor: { id: user.id, role: user.role },
+                        ...lost,
+                        notes: body.reason ?? "Bulk mark lost (admin).",
+                        closingRole: "admin",
+                    });
+                } catch (err) {
+                    // The status was read before the loop; a lead marked Won (or
+                    // closed) since then is refused by the writer on its locked
+                    // row. Each lead is its own transaction, so that one is left
+                    // as it was and the rest of the batch still runs.
+                    if (err instanceof StatusGuardError) {
+                        skipFor("Changed by someone else meanwhile");
+                        continue;
+                    }
+                    failFor(lead.id, err);
+                    continue;
+                }
+                affected++;
+                failuresInARow = 0;
             }
-            await db.execute(sql`
-                UPDATE dealer_leads
-                SET ai_recall_status = 'awaiting_re_dial', updated_at = NOW()
-                WHERE id = ${lead.id}
-            `);
-            await writeTouchpoint({
-                dealerLeadId: lead.id,
-                touchpointType: "ai_dialer_admin_push",
-                performedBy: user.id,
-                remarks:
-                    body.reason ??
-                    "Pushed to AI dialer for re-engagement (admin).",
-            });
-            affected++;
-        }
-    } else if (body.action === "reactivate") {
-        // BRD §0.9 — manual reactivation of Lost leads.
-        for (const lead of leads) {
-            if (lead.lead_status !== "Lost") {
-                skipped++;
-                continue;
+        } else if (body.action === "push_to_ai") {
+            // BRD §0.2 — only Lost leads enter the AI re-engagement queue.
+            for await (const lead of selectedLeads()) {
+                if (lead.lead_status !== "Lost") {
+                    skipped++;
+                    continue;
+                }
+                await db.execute(sql`
+                    UPDATE dealer_leads
+                    SET ai_recall_status = 'awaiting_re_dial', updated_at = NOW()
+                    WHERE id = ${lead.id}
+                `);
+                await writeTouchpoint({
+                    dealerLeadId: lead.id,
+                    touchpointType: "ai_dialer_admin_push",
+                    performedBy: user.id,
+                    remarks:
+                        body.reason ??
+                        "Pushed to AI dialer for re-engagement (admin).",
+                });
+                affected++;
             }
-            const r = await reactivateLead({
-                leadId: lead.id,
-                trigger: "admin",
-                performedBy: user.id,
-                notes: body.reason ?? "Manual reactivation (admin).",
-            });
-            reactivated.push({ id: lead.id, ...r });
-            affected++;
+        } else if (body.action === "reactivate") {
+            // BRD §0.9 — manual reactivation of Lost leads.
+            for await (const lead of selectedLeads()) {
+                if (lead.lead_status !== "Lost") {
+                    skipped++;
+                    continue;
+                }
+                const r = await reactivateLead({
+                    leadId: lead.id,
+                    trigger: "admin",
+                    performedBy: user.id,
+                    notes: body.reason ?? "Manual reactivation (admin).",
+                });
+                reactivated.push({ id: lead.id, ...r });
+                affected++;
+            }
+            // 12 Oct: each person who gets leads back is told (one bell per lead,
+            // or one summary for a big batch).
+            const byOwner = new Map<string, string[]>();
+            for (const r of reactivated) {
+                if (r.new_owner_id) byOwner.set(r.new_owner_id, [...(byOwner.get(r.new_owner_id) ?? []), r.id]);
+            }
+            for (const [ownerId, leadIds] of byOwner) {
+                await notifyLeadsReturned({ leadIds, targetUserId: ownerId, actorId: user.id, reason: body.reason ?? null });
+            }
         }
-        // 12 Oct: each person who gets leads back is told (one bell per lead,
-        // or one summary for a big batch).
-        const byOwner = new Map<string, string[]>();
-        for (const r of reactivated) {
-            if (r.new_owner_id) byOwner.set(r.new_owner_id, [...(byOwner.get(r.new_owner_id) ?? []), r.id]);
-        }
-        for (const [ownerId, leadIds] of byOwner) {
-            await notifyLeadsReturned({ leadIds, targetUserId: ownerId, actorId: user.id, reason: body.reason ?? null });
-        }
-    }
 
-    return successResponse({
-        ok: true,
-        affected,
-        skipped,
-        skipped_won: skippedWon,
-        skipped_visit_booked: skippedVisitBooked,
-        skipped_won_to_asm: skippedWonToAsm,
-        skip_reasons: skipReasons,
-        // reactivate only: where each lead went (owner back, or the unassigned pool).
-        ...(body.action === "reactivate" ? { reactivated } : {}),
-    });
+        return successResponse({
+            ok: true,
+            affected,
+            skipped,
+            skipped_won: skippedWon,
+            skipped_visit_booked: skippedVisitBooked,
+            skipped_won_to_asm: skippedWonToAsm,
+            skip_reasons: skipReasons,
+            // reactivate only: where each lead went (owner back, or the unassigned pool).
+            ...(body.action === "reactivate" ? { reactivated } : {}),
+        });
+    };
+
+    // withErrorHandler here too: past this point the response has started, so
+    // an error has to become the last line instead of a status code.
+    return body.stream
+        ? progressStreamResponse((onProgress) => withErrorHandler(() => run(onProgress))(req))
+        : run(() => {});
 });
