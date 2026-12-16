@@ -6,7 +6,8 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { bulkSkipWarning } from "@/lib/leads/bulkSkipText";
+import { bulkSkipWarning, type BulkResult } from "@/lib/leads/bulkSkipText";
+import { readProgressStream } from "@/lib/api/progressStream";
 import {
     Download,
     FileSpreadsheet,
@@ -65,6 +66,8 @@ export function BulkActionBar({
     const [competitorName, setCompetitorName] = useState("");
     const [confirmedHighImpact, setConfirmedHighImpact] = useState(false);
     const [busy, setBusy] = useState(false);
+    // Leads done so far in the running Reassign / Mark Lost; null = not running.
+    const [progress, setProgress] = useState<number | null>(null);
     // Which download is in flight, so the spinner lands on the button that was
     // actually clicked — `busy` alone is shared with the modal and would spin
     // both export buttons at once.
@@ -171,12 +174,14 @@ export function BulkActionBar({
             return;
         }
         setBusy(true);
+        setProgress(0);
         try {
             const res = await fetch("/api/admin/leads/bulk", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     action: mode,
+                    stream: true,
                     lead_ids: selectedIds,
                     target_user_id:
                         mode === "reassign" ? targetUserId : undefined,
@@ -190,18 +195,15 @@ export function BulkActionBar({
                     reason: reason.trim(),
                 }),
             });
-            const json = await res.json();
-            if (!res.ok || !json.success) {
-                throw new Error(json?.error?.message ?? "Bulk action failed");
-            }
+            const data = await readProgressStream<BulkResult>(res, (done) => setProgress(done));
             // ID 233: the done count in green; every skipped lead named, with its
             // reason, in a yellow warning that stays until closed.
             toast.success(
                 mode === "mark_lost"
-                    ? `${json.data.affected} marked lost.`
-                    : `Done — ${json.data.affected} updated.`,
+                    ? `${data.affected} marked lost.`
+                    : `Done — ${data.affected} updated.`,
             );
-            const skipWarning = bulkSkipWarning(json.data);
+            const skipWarning = bulkSkipWarning(data);
             if (skipWarning) toast.warning(skipWarning, { duration: Infinity, closeButton: true });
             closeModal();
             setReason("");
@@ -213,6 +215,7 @@ export function BulkActionBar({
             toast.error((e as Error).message);
         } finally {
             setBusy(false);
+            setProgress(null);
         }
     }
 
@@ -326,6 +329,7 @@ export function BulkActionBar({
                             onClick={() =>
                                 confirming ? setConfirming(false) : closeModal()
                             }
+                            disabled={busy}
                         >
                             {confirming ? "Back" : "Cancel"}
                         </Button>
@@ -338,7 +342,9 @@ export function BulkActionBar({
                             {busy && (
                                 <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" />
                             )}
-                            {mode !== "reassign"
+                            {progress !== null
+                                ? `${progress.toLocaleString("en-IN")} of ${n.toLocaleString("en-IN")} done`
+                                : mode !== "reassign"
                                 ? "Apply"
                                 : confirming
                                   ? "Confirm"
@@ -352,6 +358,20 @@ export function BulkActionBar({
                 }
             >
                 <div className="space-y-4">
+                    {progress !== null && (
+                        <div role="status">
+                            <div className="h-2 overflow-hidden rounded-full bg-brand-50">
+                                <div
+                                    className="h-full bg-brand-600 transition-all"
+                                    style={{ width: `${n ? Math.min(100, (progress / n) * 100) : 0}%` }}
+                                />
+                            </div>
+                            <p className="mt-1.5 text-xs text-ink-muted">
+                                A large selection can take several minutes. Keep this
+                                page open to see the result.
+                            </p>
+                        </div>
+                    )}
                     {mode === "reassign" && confirming && (
                         <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
                             Assign <strong>{leadsWord}</strong> to{" "}

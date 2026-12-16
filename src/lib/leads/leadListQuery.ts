@@ -814,13 +814,11 @@ export async function fetchNumberSearchMisses(
  * page — useless against a few thousand leads when the whole point is a bulk
  * reassign or export. This returns the full matching id set instead.
  *
- * Capped at BULK_ID_CAP because that is the hard limit on `lead_ids` in
- * POST /api/admin/leads/bulk — handing back more ids than the action can accept
- * would let someone select 8,000 leads and get a validation error at the end.
- * The caller compares the returned length against `total` and says so when the
- * selection was truncated.
+ * Bulk actions take any number of leads (16 Dec 2026: the bulk route works in
+ * batches and streams its progress). The cap is only a memory guard on this id
+ * list; the caller says so when the selection was truncated.
  */
-export const BULK_ID_CAP = 5000;
+export const BULK_ID_CAP = 100_000;
 
 export async function fetchLeadListIds(
     f: LeadListFilters,
