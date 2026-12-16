@@ -25,6 +25,11 @@ const nextConfig: NextConfig = {
     // FormData." Upload routes allow 25 MB; the headroom covers the
     // multipart boundaries and the other form fields.
     proxyClientMaxBodySize: "26mb",
+    // Next loads every built page and API route at startup by default. Measured
+    // on the VPS 2026-12-16: 1,764 entries = ~580 MB before the first request,
+    // which kept the web process at its pm2 memory limit (restarts -> 502s).
+    // Off: each entry loads on its first visit instead.
+    preloadEntriesOnStart: false,
   },
   typescript: {
     ignoreBuildErrors: true,
