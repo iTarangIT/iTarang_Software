@@ -14,7 +14,7 @@ import { db } from "@/lib/db";
 import { kycVerifications, leads, personalDetails } from "@/lib/db/schema";
 import { dealerCaller, fail, ofRoute, ok } from "@/lib/other-finance/api";
 import { assertPlanDealer, requirePlan } from "@/lib/other-finance/files";
-import { liveDigilocker, pollDigilockerResult, runAutoVerification } from "@/lib/other-finance/auto-verify";
+import { liveDigilocker, pollDigilockerResult, requiredChecksFor, runAutoVerification } from "@/lib/other-finance/auto-verify";
 
 export const dynamic = "force-dynamic";
 
@@ -27,11 +27,14 @@ async function view(planId: string, leadId: string, poll: boolean) {
     .select({ type: kycVerifications.verification_type, status: kycVerifications.status, applicant: kycVerifications.applicant, failed_reason: kycVerifications.failed_reason, updated_at: kycVerifications.updated_at })
     .from(kycVerifications)
     .where(eq(kycVerifications.lead_id, leadId));
-  const checks = ["aadhaar", "pan", "bank", "rc", "cibil"].map((t) => {
+  // E-409 — only the checks this file needs.
+  const required = await requiredChecksFor(leadId);
+  const aadhaarNeeded = required.includes("aadhaar");
+  const checks = ["aadhaar", "pan", "bank", "rc", "cibil"].filter((t) => required.some((r) => r === (t === "cibil" ? "credit_report" : t))).map((t) => {
     const r = rows.find((x) => x.type === t && (x.applicant ?? "primary") === "primary");
     return { type: t, status: r?.status ?? "not_started", reason: r?.failed_reason ?? null, at: r?.updated_at ?? null };
   });
-  const aadhaar = checks[0].status;
+  const aadhaar = checks.find((c) => c.type === "aadhaar")?.status;
   return {
     plan_id: planId,
     lead_id: leadId,
@@ -39,8 +42,9 @@ async function view(planId: string, leadId: string, poll: boolean) {
     customer: { name: lead?.name ?? null, phone: lead?.phone || lead?.contact || null, email: pd?.email || lead?.email || null },
     link: live ? { url: live.short_url || live.digilocker_url, status: live.status, expires_at: live.expires_at, sent_at: live.link_sent_at } : null,
     digilocker_status: digi?.status ?? live?.status ?? null,
+    aadhaar_needed: aadhaarNeeded,
     aadhaar_verified: aadhaar === "success",
-    can_new_link: !live && aadhaar !== "success",
+    can_new_link: aadhaarNeeded && !live && aadhaar !== "success",
     checks,
   };
 }

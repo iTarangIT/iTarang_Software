@@ -36,7 +36,11 @@ export type WaTemplateKey =
   | "kyc_update"
   | "callback_missed"
   | "fi_visit_link"
-  | "vkyc_link";
+  | "vkyc_link"
+  | "of_score_ready"
+  | "of_wallet_low"
+  | "of_collections_due"
+  | "of_battery_alert";
 
 export interface WaTemplateSpec {
   /** Name registered in Meta Business Manager. */
@@ -151,6 +155,39 @@ export const WA_TEMPLATES: Record<WaTemplateKey, WaTemplateSpec> = {
     params: ["customerName", "link", "expiresAt"],
     envOverride: "WA_VKYC_TEMPLATE",
     envLangOverride: "WA_VKYC_TEMPLATE_LANG",
+  },
+  /**
+   * E-409 — Other/Self Finance alerts to the dealer. Body texts to register:
+   * OF_TEMPLATE_BODIES in lib/other-finance/wa-config.ts. Until a key is listed
+   * in WA_TEMPLATES_APPROVED the sender uses lead_action instead.
+   */
+  of_score_ready: {
+    name: "itarang_of_score_ready",
+    lang: "en",
+    params: ["customerName", "result"],
+    envOverride: "WA_OF_SCORE_READY_TEMPLATE",
+    envLangOverride: "WA_OF_SCORE_READY_TEMPLATE_LANG",
+  },
+  of_wallet_low: {
+    name: "itarang_of_wallet_low",
+    lang: "en",
+    params: ["balance", "needed"],
+    envOverride: "WA_OF_WALLET_LOW_TEMPLATE",
+    envLangOverride: "WA_OF_WALLET_LOW_TEMPLATE_LANG",
+  },
+  of_collections_due: {
+    name: "itarang_of_collections_due",
+    lang: "en",
+    params: ["dueToday", "overdue"],
+    envOverride: "WA_OF_COLLECTIONS_TEMPLATE",
+    envLangOverride: "WA_OF_COLLECTIONS_TEMPLATE_LANG",
+  },
+  of_battery_alert: {
+    name: "itarang_of_battery_alert",
+    lang: "en",
+    params: ["customerName", "batterySerial", "alert"],
+    envOverride: "WA_OF_BATTERY_ALERT_TEMPLATE",
+    envLangOverride: "WA_OF_BATTERY_ALERT_TEMPLATE_LANG",
   },
 };
 

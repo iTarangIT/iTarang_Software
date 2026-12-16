@@ -216,7 +216,7 @@ export async function dispatchPlan(planId: string, args: DispatchArgs): Promise<
   void notifyPlanActive(fresh, { emi: schedule.emi, months: schedule.rows.length, firstDue: plan.first_due_date!, accessUntil: until, charged: result.charged });
   void (async () => {
     const w = await walletSummary(plan.dealer_code);
-    if (w.low) await notifyLowBalance(fresh, w.balance, w.files_left);
+    if (w.low) await notifyLowBalance(fresh, w.balance, w.files_left, w.prices.per_file);
   })().catch(() => {});
   void import("./customer-messages").then((m) => m.sendPlanSummaryToCustomer(fresh)).catch(() => {});
   try {

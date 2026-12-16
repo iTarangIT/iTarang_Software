@@ -2,6 +2,8 @@
 import { dealerCaller, ofRoute, ok } from "@/lib/other-finance/api";
 import { ledger, walletSummary } from "@/lib/other-finance/wallet";
 import { effectivePrices } from "@/lib/other-finance/settings";
+import { chargeLabel, PAYMENT_PLAN_LABEL, paymentPlanSentence } from "@/lib/other-finance/payment-structure";
+import { walletFileCharges } from "@/lib/other-finance/views";
 
 export const dynamic = "force-dynamic";
 
@@ -14,10 +16,11 @@ export const GET = ofRoute(async (req: Request) => {
   const [summary, lines, prices] = await Promise.all([walletSummary(dealerCode), ledger(dealerCode, { month, limit: 500 }), effectivePrices(dealerCode)]);
   if (url.searchParams.get("format") === "csv") {
     const esc = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const head = ["Date", "Type", "Description", "Amount", "Balance after", "File", "Reference"];
+    const head = ["Date", "Type", "Payment", "Description", "Amount", "Balance after", "File", "Reference"];
     const rows = lines.map((l) => [
       new Date(l.created_at).toISOString().slice(0, 19).replace("T", " "),
       KIND[l.kind] ?? l.kind,
+      chargeLabel(l) ?? "",
       l.description ?? "",
       l.amount,
       l.balance_after,
@@ -29,5 +32,12 @@ export const GET = ofRoute(async (req: Request) => {
       headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="wallet-statement-${month ?? "all"}.csv"` },
     });
   }
-  return ok({ wallet: summary, prices, ledger: lines, month });
+  return ok({
+    wallet: summary,
+    prices,
+    payment_plan: { mode: prices.charge_mode, label: PAYMENT_PLAN_LABEL[prices.charge_mode], amount: prices.per_file, sentence: paymentPlanSentence(prices) },
+    files: await walletFileCharges(dealerCode, prices),
+    ledger: lines.map((l) => ({ ...l, payment_label: chargeLabel(l) })),
+    month,
+  });
 });

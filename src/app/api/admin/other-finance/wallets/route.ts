@@ -2,7 +2,7 @@
 import { db } from "@/lib/db";
 import { otherFinanceDealerConfigs } from "@/lib/db/schema";
 import { adminCaller, dealerNames, ofRoute, ok } from "@/lib/other-finance/api";
-import { DEFAULT_DEALER_CONFIG, getOtherFinancePrices } from "@/lib/other-finance/settings";
+import { DEFAULT_DEALER_CONFIG, getOtherFinancePrices, mergePrices } from "@/lib/other-finance/settings";
 import { allWallets, n } from "@/lib/other-finance/wallet";
 
 export const dynamic = "force-dynamic";
@@ -14,13 +14,13 @@ export const GET = ofRoute(async () => {
   const codes = [...new Set([...wallets.map((w) => w.dealer_code), ...configs.map((c) => c.dealer_code)])];
   const names = await dealerNames(codes);
   const wByCode = new Map(wallets.map((w) => [w.dealer_code, w]));
-  const perFile = prices.processing_charge + prices.disbursal_charge;
   const rows = codes.map((code) => {
     const w = wByCode.get(code);
     const c = cfgByCode.get(code);
     const d = names.get(code);
     const balance = n(w?.balance ?? 0);
-    const pf = (c?.processing_charge == null ? prices.processing_charge : n(c.processing_charge)) + (c?.disbursal_charge == null ? prices.disbursal_charge : n(c.disbursal_charge));
+    const p = mergePrices(prices, c);
+    const files_left = p.per_file > 0 ? Math.floor(balance / p.per_file) : 999;
     return {
       dealer_code: code,
       dealer_name: d?.company ?? code,
@@ -29,8 +29,12 @@ export const GET = ofRoute(async () => {
       enabled: c?.enabled ?? DEFAULT_DEALER_CONFIG.enabled,
       auto_credit_report: c?.auto_credit_report ?? true,
       balance,
-      files_left: Math.floor(balance / (pf || perFile || 1)),
-      low: Math.floor(balance / (pf || perFile || 1)) < prices.low_balance_files,
+      charge_mode: p.charge_mode,
+      per_file: p.per_file,
+      recharge_amount: p.recharge_amount,
+      checks: p.checks.length,
+      files_left,
+      low: files_left < prices.low_balance_files,
       charged_month: n(w?.charged_month ?? 0),
       files_month: Number(w?.files_month ?? 0),
       last_recharge_amount: w?.last_recharge_amount == null ? null : n(w.last_recharge_amount),
