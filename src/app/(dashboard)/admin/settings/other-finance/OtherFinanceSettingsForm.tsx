@@ -8,7 +8,7 @@ import { api, Btn, inputCls, inr, Skeleton } from "@/components/other-finance/ad
 
 type Prices = {
   processing_charge: number; disbursal_charge: number; access_months: number; overdue_days: number; low_balance_files: number;
-  min_credit_score: number; refund_days_after_dispatch: number; recharge_min: number; report_rerun_days: number;
+  min_credit_score: number; refund_days_after_dispatch: number; recharge_default: number; report_rerun_days: number;
   // E-405 Phase 2 / 3
   gst_pct: number; renewal_charge: number; device_request_expiry_hours: number; notice_helpline: string; low_charge_pct: number;
   // E-408 Kartik review
@@ -38,7 +38,7 @@ const FIELDS: Array<{ key: keyof Prices; label: string; unit: string; hint: stri
   { key: "low_balance_files", label: "Low-balance alert", unit: "files", hint: "Alert the dealer when the wallet covers fewer than this many files." },
   { key: "min_credit_score", label: "Minimum credit score", unit: "", hint: "Below it a file is never auto-approved; Admin can still decide by hand." },
   { key: "refund_days_after_dispatch", label: "Disbursal refund window", unit: "days", hint: "A dispatched file cancelled within this many days gets the disbursal charge back." },
-  { key: "recharge_min", label: "Minimum recharge", unit: "₹", hint: "Smallest online recharge a dealer can make." },
+  { key: "recharge_default", label: "Recharge amount", unit: "₹", hint: "What a dealer pays per recharge unless his own page sets another amount. Never below the price of one file." },
   { key: "report_rerun_days", label: "Re-run needs a reason within", unit: "days", hint: "A second credit report inside this window needs a typed reason." },
   // E-405 — Phase 2 / 3
   { key: "device_request_expiry_hours", label: "Device request expiry", unit: "hours", hint: "A switch-off / switch-on request not actioned by the Sales Head within this time expires." },
@@ -91,15 +91,15 @@ export default function OtherFinanceSettingsForm() {
   return (
     <div className="space-y-5">
       <div className="rounded-xl border border-[#0047AB]/20 bg-[#0047AB]/5 px-4 py-3 text-sm text-gray-800">
-        Step by step, one complete file costs <strong>{inr(stepTotal)}</strong> (checks {inr(checksTotal)} + credit report {inr(num("processing_charge"))} + dispatch {inr(num("disbursal_charge"))}); the one-time full-file fee is <strong>{inr(num("full_file_charge"))}</strong>. Dealers choose their own mode on the wallet page; until they do, <strong>{mode === "full_file" ? "full-file" : "step by step"}</strong> applies — a file costs <strong>{inr(perFile)}</strong> and a ₹1,000 wallet covers{" "}
+        Step by step, one complete file costs <strong>{inr(stepTotal)}</strong> (checks {inr(checksTotal)} + credit report {inr(num("processing_charge"))} + dispatch {inr(num("disbursal_charge"))}); the one-time full-file fee is <strong>{inr(num("full_file_charge"))}</strong>. The Sales Head sets the plan, checks and amounts on each dealer’s page; where nothing is set, <strong>{mode === "full_file" ? "full-file" : "step by step"}</strong> applies — a file costs <strong>{inr(perFile)}</strong> and a ₹1,000 wallet covers{" "}
         <strong>{perFile > 0 ? Math.floor(1000 / perFile) : "∞"}</strong> files. Low-balance alert below <strong>{num("low_balance_files")}</strong> files ({inr(num("low_balance_files") * perFile)}).
       </div>
 
       <div className="rounded-[20px] border border-gray-100 bg-white shadow-sm divide-y divide-gray-50">
         <div className="grid gap-3 px-5 py-4 sm:grid-cols-[1fr_180px] sm:items-center">
           <div>
-            <p className="text-sm font-semibold text-gray-900">Default charge mode</p>
-            <p className="text-xs text-gray-500">For dealers who have not chosen yet. Step by step = each check is charged once when it succeeds; full-file = one fee at Submit.</p>
+            <p className="text-sm font-semibold text-gray-900">Default payment plan</p>
+            <p className="text-xs text-gray-500">For dealers with no plan set on their own page. Step by step = each check is charged once when it succeeds; full-file = one fee at Submit.</p>
           </div>
           <select value={mode} onChange={(e) => setDraft({ ...draft, default_charge_mode: e.target.value })} className={inputCls}>
             <option value="step">Step by step</option>

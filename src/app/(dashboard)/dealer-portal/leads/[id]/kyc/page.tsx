@@ -399,7 +399,8 @@ export default function KYCPage() {
                 };
             });
             const ofTypes = new Set(ofChecks.map((c) => c.type));
-            base = [...ofRows, ...verifications.filter((v) => !ofTypes.has(v.type))];
+            // E-409 — a check iTarang does not need on this file is not listed at all.
+            base = [...ofRows, ...verifications.filter((v) => !ofTypes.has(v.type) && !(v.type in OF_LABEL))];
         }
         return [...base, ...additionalRows];
     }, [verifications, additionalDocs, ofChecks]);

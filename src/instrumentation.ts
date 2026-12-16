@@ -47,6 +47,7 @@ export async function register() {
       startStockUploadSweepTicker,
       startCallbackLoopTicker,
       startEmiMessagesTicker,
+      startOtherFinanceReminderTicker,
       startDispatchToSoldTicker,
       startIotOfflineScanTicker,
       startCallCostBackfillTicker,
@@ -92,6 +93,8 @@ export async function register() {
     await runAsJob("callback-loop", startCallbackLoopTicker);
     // ID 204 — EMI aging + EMI messages to customers, hourly (kickoff 260s out).
     await runAsJob("emi-messages", startEmiMessagesTicker);
+    // E-409 — Other/Self Finance reminders to the dealers' customers, hourly (kickoff 305s out).
+    await runAsJob("other-finance-reminders", startOtherFinanceReminderTicker);
     // ID 220 — dispatched → delivered, once a day from 09:30 IST (kickoff 265s out).
     await runAsJob("dispatch-to-sold", startDispatchToSoldTicker);
     // ID 227 — jobs that were only in vercel.json (kickoffs 270-280s out).

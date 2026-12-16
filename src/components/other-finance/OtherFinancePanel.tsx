@@ -24,7 +24,7 @@ type Detail = {
   plan: {
     id: string; lead_id: string; dealer_code: string; status: string; battery_model: string | null; battery_serial: string | null; selling_price: string | null; down_payment: string | null;
     loan_amount: string | null; interest_pct: string | null; tenure_months: number | null; emi: string | null; first_due_date: string | null; access_until: string | null; disbursed_at: string | null;
-    processing_charge_amount: string | null; disbursal_charge_amount: string | null; close_reason: string | null;
+    charge_mode: string | null; processing_charge_amount: string | null; disbursal_charge_amount: string | null; close_reason: string | null;
   };
   verification: {
     credit_report_mode: string; credit_report_status: string; credit_score: number | null; credit_report_run_at: string | null; credit_report_runs: number; credit_report_error: string | null;
@@ -33,7 +33,8 @@ type Detail = {
   doc_results: DocResult[];
   schedule: Aged[];
   payments: Payment[];
-  prices: { processing_charge: number; disbursal_charge: number; min_credit_score: number; report_rerun_days: number };
+  checks: string[];
+  prices: { full_file_charge: number; charge_mode: string; processing_charge: number; disbursal_charge: number; min_credit_score: number; report_rerun_days: number };
   wallet_balance: number;
   blockers: Blocker[];
   condition: { text: string; min_down_pct?: number | null; max_tenure?: number | null; max_loan?: number | null } | null;
@@ -126,7 +127,7 @@ export default function OtherFinancePanel({ leadId, className = "" }: { leadId: 
           <div className="mb-3 flex items-center gap-2">
             <ShieldCheck className="h-4 w-4 text-[#0047AB]" />
             <h3 className="text-sm font-bold text-gray-900">Verification</h3>
-            <span className="ml-auto text-[11px] text-gray-400">credit report: {v?.credit_report_mode === "auto" ? "automatic" : "manual"}</span>
+            <span className="ml-auto text-[11px] text-gray-400">credit report: {!d.checks.includes("credit_report") ? "not required" : v?.credit_report_mode === "auto" ? "automatic" : "manual"}</span>
           </div>
           <div className="flex items-start gap-4">
             <ScoreRing score={v?.credit_score ?? null} />
@@ -137,7 +138,7 @@ export default function OtherFinancePanel({ leadId, className = "" }: { leadId: 
               </p>
               {v?.credit_report_run_at && <p>Last run {dmyt(v.credit_report_run_at)}</p>}
               {v?.credit_report_error && <p className="mt-1 rounded-lg bg-red-50 px-2 py-1 text-red-700">{v.credit_report_error}</p>}
-              <p className="mt-1 text-gray-400">Minimum score {d.prices.min_credit_score} · processing charge {inr(d.prices.processing_charge)} on a successful pull</p>
+              <p className="mt-1 text-gray-400">Minimum score {d.prices.min_credit_score} · {d.plan.charge_mode === "full_file" ? `one-time payment ${inr(d.prices.full_file_charge)} covers this file` : `${inr(d.prices.processing_charge)} on a successful pull`}</p>
               {v?.results_ready_at && <p className="text-gray-400">Results ready {dmyt(v.results_ready_at)}</p>}
               {v?.credit_report_status === "done" && <a href={`/api/admin/other-finance/files/${planId}/credit-report`} className="mt-1 inline-block font-semibold text-blue-700 hover:underline">Download credit report (PDF)</a>}
             </div>

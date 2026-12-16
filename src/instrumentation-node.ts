@@ -1675,6 +1675,50 @@ export async function startEmiMessagesTicker() {
 }
 
 // ---------------------------------------------------------------------------
+// E-409 — Other/Self Finance reminders to the dealers' customers, hourly,
+// 09:00–21:00 IST, only for dealers the Sales Head switched reminders on for.
+// Until now they ran only from the other-finance-maintenance cron route, which
+// needs a crontab line on the box. Each message is claimed before it is sent,
+// so this and the cron route can both run.
+// ---------------------------------------------------------------------------
+
+export async function startOtherFinanceReminderTicker() {
+  if (process.env.VERCEL === "1") return;
+
+  const TICK_INTERVAL_MS = 60 * 60_000;
+  let inFlight = false;
+
+  const tick = async () => {
+    if (inFlight) return;
+    inFlight = true;
+    try {
+      const { jobSendsAllowed } = await import("@/lib/runtime/liveSite");
+      const hourIst = new Date(Date.now() + 5.5 * 3_600_000).getUTCHours();
+      if (!jobSendsAllowed() || hourIst < 9 || hourIst >= 21) return;
+      const { runCustomerReminders } = await import("@/lib/other-finance/reminders");
+      const r = await runCustomerReminders();
+      const sent = r.dealers.reduce((s, d) => s + d.sent, 0);
+      if (sent > 0) console.log(`[instrumentation:other-finance-reminders] sent ${sent}`);
+    } catch (err) {
+      console.error(
+        "[instrumentation:other-finance-reminders] tick failed:",
+        err instanceof Error ? err.message : err,
+      );
+    } finally {
+      inFlight = false;
+    }
+  };
+
+  const kickoff = setTimeout(trackTick(tick), 305_000);
+  if (typeof kickoff.unref === "function") kickoff.unref();
+
+  const interval = setInterval(trackTick(tick), TICK_INTERVAL_MS);
+  if (typeof interval.unref === "function") interval.unref();
+
+  console.log("[instrumentation] Other/Self Finance customer reminders (1h) started in-process");
+}
+
+// ---------------------------------------------------------------------------
 // ID 220 — dispatched sales become delivered after DISPATCH_TO_SOLD_DAYS.
 //
 // The job was only in vercel.json, which never fires on the PM2 live server,

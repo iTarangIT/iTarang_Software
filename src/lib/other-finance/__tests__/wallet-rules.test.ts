@@ -58,7 +58,7 @@ describe("E-408 charge modes", () => {
     expect(base.upfront).toBe(120);
     expect(priceLines(base).map((l) => l.amount)).toEqual([20, 20, 20, 20, 40, 60]);
   });
-  it("a dealer may pick full-file with his own fee", () => {
+  it("full-file with the dealer's own fee", () => {
     const p = mergePrices(DEFAULT_OTHER_FINANCE_PRICES, { charge_mode: "full_file", full_file_charge: "250" });
     expect(p.charge_mode).toBe("full_file");
     expect(p.per_file).toBe(250);

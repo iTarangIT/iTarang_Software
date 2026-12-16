@@ -2,17 +2,18 @@
  * Other Finance — read models shared by the dealer and Admin APIs: one file
  * row with progress, the dealer home summary, the full file detail.
  */
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { dealerWalletLedger, leads, otherFinanceInstallments, otherFinancePayments, otherFinancePlans, otherFinanceVerifications } from "@/lib/db/schema";
 import { creditReportBlockers } from "./credit-report";
 import { computeDocResults, getVerification, requirePlan, type DocResult, type PlanRow, type VerificationRow } from "./files";
 import { fileDocuments, forViewer, type FileDocument, type VerificationCardView } from "./file-documents";
+import { fileCharge, type FileCharge } from "./payment-structure";
 import { hasFullAccess } from "./plan-rules";
 import type { FileUser } from "@/lib/storage/fileAuthz";
 import { ageRows, progressOf, type AgedRow, type FileProgress, type InstallmentRow, type PaymentRow } from "./payments";
 import { accessState, type AccessState } from "./access-rules";
-import { effectivePrices, getDealerConfig, type EffectivePrices } from "./settings";
+import { effectivePrices, getDealerConfig, planChecks, type CheckKey, type EffectivePrices } from "./settings";
 import { getOrCreateDealerWallet, n, walletSummary, type WalletSummary } from "./wallet";
 
 export const STATUS_LABELS: Record<string, string> = {
@@ -169,6 +170,26 @@ export async function dealerSummary(dealerCode: string): Promise<DealerSummary> 
   };
 }
 
+/** E-409 — the newest files that were submitted or charged: what each paid, and what is left. */
+export async function walletFileCharges(dealerCode: string, prices: EffectivePrices, limit = 25): Promise<FileCharge[]> {
+  const plans = await db
+    .select()
+    .from(otherFinancePlans)
+    .where(and(eq(otherFinancePlans.dealer_code, dealerCode), or(isNotNull(otherFinancePlans.required_checks), sql`EXISTS (SELECT 1 FROM dealer_wallet_ledger l WHERE l.plan_id = ${otherFinancePlans}.id)`)))
+    .orderBy(desc(otherFinancePlans.created_at))
+    .limit(limit);
+  if (!plans.length) return [];
+  const [lines, names] = await Promise.all([
+    db
+      .select({ id: dealerWalletLedger.id, plan_id: dealerWalletLedger.plan_id, charge_type: dealerWalletLedger.charge_type, amount: dealerWalletLedger.amount })
+      .from(dealerWalletLedger)
+      .where(inArray(dealerWalletLedger.plan_id, plans.map((p) => p.id))),
+    db.select({ id: leads.id, full_name: leads.full_name, owner_name: leads.owner_name }).from(leads).where(inArray(leads.id, plans.map((p) => p.lead_id))),
+  ]);
+  const nameOf = new Map(names.map((l) => [l.id, (l.full_name || l.owner_name || "Customer").trim()]));
+  return plans.map((p) => fileCharge(p, nameOf.get(p.lead_id) ?? "Customer", lines, prices));
+}
+
 export interface FileDetail {
   file: FileRowView;
   plan: PlanRow;
@@ -189,6 +210,8 @@ export interface FileDetail {
   documents: FileDocument[];
   cards: VerificationCardView[];
   credit_report_download: boolean;
+  /** E-409 — the checks this file needs (frozen at Submit). */
+  checks: CheckKey[];
 }
 
 export async function fileDetail(planId: string, viewer: FileUser | null = null): Promise<FileDetail> {
@@ -212,7 +235,7 @@ export async function fileDetail(planId: string, viewer: FileUser | null = null)
     // 9 Dec 2026: the Documents card always shows what is on the lead now —
     // every status, not the snapshot saved when the credit report ran (which
     // read "missing" for documents uploaded a moment later).
-    liveDocs = await computeDocResults(plan.lead_id, await getDealerConfig(plan.dealer_code));
+    liveDocs = await computeDocResults(plan.lead_id, await getDealerConfig(plan.dealer_code), planChecks(plan, await effectivePrices(plan.dealer_code)));
   } catch (err) {
     console.warn("[other-finance] live document check failed:", err instanceof Error ? err.message : err);
   }
@@ -255,5 +278,6 @@ export async function fileDetail(planId: string, viewer: FileUser | null = null)
     documents: await forViewer(plan.lead_id, kyc.documents, viewer),
     cards: kyc.cards,
     credit_report_download: verification?.credit_report_status === "done",
+    checks: planChecks(plan, prices),
   };
 }

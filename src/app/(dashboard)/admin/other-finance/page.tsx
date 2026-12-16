@@ -12,9 +12,9 @@ import { api, Btn, dmy, Empty, inputCls, inr, Skeleton, Switch, Tile } from "@/c
 
 type Row = {
   dealer_code: string; dealer_name: string; owner: string | null; phone: string | null; enabled: boolean; auto_credit_report: boolean;
-  balance: number; files_left: number; low: boolean; charged_month: number; files_month: number; last_recharge_amount: number | null; last_recharge_at: string | null;
+  charge_mode: "step" | "full_file"; per_file: number; recharge_amount: number; checks: number; balance: number; files_left: number; low: boolean; charged_month: number; files_month: number; last_recharge_amount: number | null; last_recharge_at: string | null;
 };
-type Data = { rows: Row[]; tiles: { dealers_enabled: number; total_balance: number; charged_month: number; files_month: number; low_balance: number }; prices: { processing_charge: number; disbursal_charge: number } };
+type Data = { rows: Row[]; tiles: { dealers_enabled: number; total_balance: number; charged_month: number; files_month: number; low_balance: number } };
 type Pick = { dealer_code: string; company_name: string; owner_name: string | null; status: string | null };
 
 export default function OtherFinanceWalletsPage() {
@@ -32,7 +32,7 @@ export default function OtherFinanceWalletsPage() {
     if (!r.ok) {
       if (r.status === 503) setNotSetUp(true);
       else toast.error(r.message);
-      setData({ rows: [], tiles: { dealers_enabled: 0, total_balance: 0, charged_month: 0, files_month: 0, low_balance: 0 }, prices: { processing_charge: 0, disbursal_charge: 0 } });
+      setData({ rows: [], tiles: { dealers_enabled: 0, total_balance: 0, charged_month: 0, files_month: 0, low_balance: 0 } });
       return;
     }
     setData(r.data);
@@ -70,7 +70,6 @@ export default function OtherFinanceWalletsPage() {
   };
 
   const rows = (data?.rows ?? []).filter((r) => !q || `${r.dealer_name} ${r.dealer_code} ${r.owner ?? ""}`.toLowerCase().includes(q.toLowerCase()));
-  const perFile = (data?.prices.processing_charge ?? 0) + (data?.prices.disbursal_charge ?? 0);
 
   return (
     <div className="px-6 md:px-8 py-6 space-y-6 max-w-[1300px]">
@@ -78,7 +77,7 @@ export default function OtherFinanceWalletsPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-gray-900 flex items-center gap-2"><Wallet className="h-6 w-6 text-[#0047AB]" /> Other/Self Finance · dealer wallets</h1>
           <p className="mt-1 text-sm text-gray-500">
-            Dealers who finance their own customers pay iTarang from a prepaid wallet: <strong>{inr(data?.prices.processing_charge)}</strong> when the credit report runs and <strong>{inr(data?.prices.disbursal_charge)}</strong> at dispatch ({inr(perFile)} a file).
+            Dealers who finance their own customers pay iTarang from a prepaid wallet. Open a dealer to set the checks, the payment plan, the amounts, the recharge amount and the WhatsApp messages.
           </p>
         </div>
         <div className="ml-auto flex flex-wrap gap-2">
@@ -114,7 +113,7 @@ export default function OtherFinanceWalletsPage() {
           <table className="min-w-full text-sm">
             <thead>
               <tr className="border-b border-gray-100 text-left text-[10px] font-bold uppercase tracking-wide text-gray-500">
-                <th className="px-4 py-3">Dealer</th><th className="px-4 py-3">Enabled</th><th className="px-4 py-3">Auto credit report</th>
+                <th className="px-4 py-3">Dealer</th><th className="px-4 py-3">Enabled</th><th className="px-4 py-3">Payment plan</th><th className="px-4 py-3 text-right">Recharge</th><th className="px-4 py-3">Auto credit report</th>
                 <th className="px-4 py-3 text-right">Balance</th><th className="px-4 py-3 text-right">Files left</th><th className="px-4 py-3 text-right">Charged (month)</th>
                 <th className="px-4 py-3 text-right">Files (month)</th><th className="px-4 py-3">Last recharge</th><th className="px-4 py-3" />
               </tr>
@@ -127,13 +126,15 @@ export default function OtherFinanceWalletsPage() {
                     <p className="text-[11px] text-gray-400">{r.dealer_code}{r.owner ? ` · ${r.owner}` : ""}</p>
                   </td>
                   <td className="px-4 py-3"><Switch checked={r.enabled} disabled={busy === r.dealer_code} onChange={(v) => patch(r.dealer_code, { enabled: v })} label="Other/Self Finance enabled" /></td>
+                  <td className="px-4 py-3 whitespace-nowrap"><p className="font-semibold text-gray-900">{inr(r.per_file)} a file</p><p className="text-xs text-gray-500">{r.charge_mode === "full_file" ? "One-time" : "Step by step"} · {r.checks} check{r.checks === 1 ? "" : "s"}</p></td>
+                  <td className="px-4 py-3 text-right text-gray-700">{inr(r.recharge_amount)}</td>
                   <td className="px-4 py-3"><Switch checked={r.auto_credit_report} disabled={busy === r.dealer_code} onChange={(v) => patch(r.dealer_code, { auto_credit_report: v })} label="Automatic credit report" /></td>
                   <td className={`px-4 py-3 text-right font-bold ${r.enabled && r.low ? "text-amber-600" : "text-gray-900"}`}>{inr(r.balance)}{r.enabled && r.low && <span className="ml-1 rounded-full bg-amber-50 px-1.5 text-[10px]">low</span>}</td>
                   <td className="px-4 py-3 text-right text-gray-700">{r.files_left}</td>
                   <td className="px-4 py-3 text-right text-gray-700">{inr(r.charged_month)}</td>
                   <td className="px-4 py-3 text-right text-gray-700">{r.files_month}</td>
                   <td className="px-4 py-3 text-gray-600">{r.last_recharge_at ? `${inr(r.last_recharge_amount)} · ${dmy(r.last_recharge_at)}` : "—"}</td>
-                  <td className="px-4 py-3 text-right"><Link href={`/admin/other-finance/dealers/${encodeURIComponent(r.dealer_code)}`} className="text-xs font-bold text-[#0047AB] hover:underline">Manage →</Link></td>
+                  <td className="px-4 py-3 text-right"><Link href={`/admin/other-finance/dealers/${encodeURIComponent(r.dealer_code)}`} className="text-xs font-bold text-[#0047AB] hover:underline">Configure →</Link></td>
                 </tr>
               ))}
             </tbody>

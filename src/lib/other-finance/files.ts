@@ -31,6 +31,7 @@ import { askedDocs, customerDocLabelFor, getCustomerDocConfig } from "@/lib/kyc/
 import { OfError, conflict, notFound } from "./errors";
 import { notifyFileSubmitted, notifyNeedsDecision, notifyWalletShort } from "./notify";
 import { effectivePrices, getDealerConfig, type DealerConfigRow, type EffectivePrices } from "./settings";
+import { planChecks, type CheckKey } from "./rules";
 import { canCover, getOrCreateDealerWallet, n } from "./wallet";
 
 export type PlanRow = typeof otherFinancePlans.$inferSelect;
@@ -156,7 +157,7 @@ export async function openFile(args: OpenFileArgs): Promise<PlanRow> {
 // ── Document checks ──────────────────────────────────────────────────────────
 
 /** Required list (dealer override or the global customer KYC list) vs what the lead has. */
-export async function computeDocResults(leadId: string, cfg?: DealerConfigRow | null): Promise<DocResult[]> {
+export async function computeDocResults(leadId: string, cfg?: DealerConfigRow | null, checks?: CheckKey[]): Promise<DocResult[]> {
   const required =
     Array.isArray(cfg?.required_docs) && (cfg!.required_docs as unknown[]).length > 0
       ? (cfg!.required_docs as string[])
@@ -224,6 +225,8 @@ export async function computeDocResults(leadId: string, cfg?: DealerConfigRow | 
     const vs = (d.verification_status ?? "").toLowerCase();
     if (vs === "failed" || vs === "rejected") return { doc_type: key, label, status: "failed", reason: d.failed_reason ?? null };
     if (DOC_VERIFIED.has(vs)) return { doc_type: key, label, status: "verified" };
+    // E-409 — no check will ever run on this document, so "received" is its final state.
+    if (checks && cardType && cardType !== "face_match" && !checks.includes(cardType as CheckKey)) return { doc_type: key, label, status: "ok" };
     if (vs === "pending" || vs === "" || vs === "processing") return { doc_type: key, label, status: "pending" };
     return { doc_type: key, label, status: "ok" };
   });
@@ -290,11 +293,12 @@ export async function advanceFile(planId: string, opts: { trigger?: "consent" | 
   const ctx = await loadCtx(planId);
   const { plan, cfg, prices } = ctx;
   let { verification } = ctx;
+  const checks = planChecks(plan, prices);
 
   // Waiting on a decision: documents uploaded / cards passed after the report
   // ran must still show up, and a now-clean file approves itself.
   if (plan.status === "needs_decision") {
-    const docResults = await computeDocResults(plan.lead_id, cfg);
+    const docResults = await computeDocResults(plan.lead_id, cfg, checks);
     await patchVerification(plan.id, { doc_results: docResults });
     const v = (await getVerification(plan.id))!;
     const auto = await tryAutoApprove(plan, v, prices);
@@ -313,7 +317,7 @@ export async function advanceFile(planId: string, opts: { trigger?: "consent" | 
   }
 
   // Gate 2 — document results (always refreshed; free).
-  const docResults = await computeDocResults(plan.lead_id, cfg);
+  const docResults = await computeDocResults(plan.lead_id, cfg, checks);
   await patchVerification(plan.id, { doc_results: docResults });
   const firstPass = !verification.results_ready_at && verification.credit_report_runs === 0 && plan.status === "checks_pending";
   if (firstPass && opts.trigger !== "poll") {
@@ -330,6 +334,20 @@ export async function advanceFile(planId: string, opts: { trigger?: "consent" | 
   if (plan.status === "document_requested") {
     const stillMissing = docResults.some((d) => d.status === "missing");
     if (stillMissing) return { plan, verification, stage: "no_change", message: "Requested document not uploaded yet." };
+    return finishToDecision(plan, verification, cfg, prices);
+  }
+
+  // E-409 — the Sales Head switched the credit report off for this dealer: the
+  // file goes to the dealer once it is submitted (fee taken) and the Aadhaar
+  // check, when required, has answered. PAN / Bank / RC have already run by then.
+  if (!checks.includes("credit_report")) {
+    const { fullFileFeeDue, isSubmitted } = await import("./verification-charge");
+    if (!isSubmitted(plan) || fullFileFeeDue(plan, prices)) {
+      return { plan, verification, stage: "no_change", message: "Waiting for KYC Submit." };
+    }
+    if (checks.includes("aadhaar") && !(await aadhaarAnswered(plan.lead_id))) {
+      return { plan, verification, stage: "no_change", message: "Waiting for the customer to finish the Aadhaar (DigiLocker) link." };
+    }
     return finishToDecision(plan, verification, cfg, prices);
   }
 
@@ -352,9 +370,9 @@ export async function advanceFile(planId: string, opts: { trigger?: "consent" | 
   // Gate 4 — wallet must cover the processing charge before the report runs.
   // E-408: a full-file file is paid once at KYC Submit — no report before that,
   // and nothing more to cover after it.
-  const { isFullFilePlan } = await import("./verification-charge");
+  const { fullFileFeeDue, isFullFilePlan } = await import("./verification-charge");
   const fullFile = isFullFilePlan(plan);
-  if (fullFile && !plan.full_file_charge_ledger_id) {
+  if (fullFileFeeDue(plan, prices)) {
     return { plan, verification, stage: "no_change", message: "Waiting for KYC Submit — the one-time file fee is taken then." };
   }
   const alreadyCharged = fullFile || !!plan.processing_charge_ledger_id;
@@ -385,7 +403,7 @@ export async function finishToDecision(plan: PlanRow, verification: Verification
   const now = new Date();
   const wasDeciding = plan.status === "needs_decision";
   // Fresh document view — the report may have run long after the last check.
-  const docResults = await computeDocResults(plan.lead_id, cfg);
+  const docResults = await computeDocResults(plan.lead_id, cfg, planChecks(plan, prices));
   await patchVerification(plan.id, { doc_results: docResults });
   if (!wasDeciding) {
     await setPlanStatus(plan.id, "needs_decision");
@@ -412,7 +430,9 @@ export async function finishToDecision(plan: PlanRow, verification: Verification
 async function tryAutoApprove(plan: PlanRow, v: VerificationRow, prices: EffectivePrices): Promise<AdvanceResult | null> {
   if (plan.status !== "needs_decision" || v.decision) return null;
   const scoreText =
-    v.credit_score == null
+    !planChecks(plan, prices).includes("credit_report")
+      ? "credit report not required"
+      : v.credit_score == null
       ? "no credit score"
       : `score ${v.credit_score}${v.credit_score < prices.min_credit_score ? ` (below the usual ${prices.min_credit_score})` : ""}`;
   const { decideFile } = await import("./decision");
@@ -431,11 +451,23 @@ async function tryAutoApprove(plan: PlanRow, v: VerificationRow, prices: Effecti
   return { plan: fresh, verification: await getVerification(plan.id), stage: "needs_decision", message: "Shared with the dealer" };
 }
 
+/** The Aadhaar check has a result (passed, failed, or decided by hand). */
+async function aadhaarAnswered(leadId: string): Promise<boolean> {
+  const rows = await db
+    .select({ status: kycVerifications.status, admin_action: kycVerifications.admin_action })
+    .from(kycVerifications)
+    .where(and(eq(kycVerifications.lead_id, leadId), eq(kycVerifications.verification_type, "aadhaar"), sql`coalesce(${kycVerifications.applicant}, 'primary') = 'primary'`));
+  return rows.some((r) => !!r.admin_action || r.status === "failed" || CARD_PASSED.has((r.status ?? "").toLowerCase()));
+}
+
 /** Re-check one lead's file after a document upload / card result. Never throws. */
 export async function refreshByLead(leadId: string): Promise<void> {
   try {
     const plan = await getPlanByLead(leadId);
-    if (!plan || plan.status !== "needs_decision") return;
+    if (!plan) return;
+    // E-409 — a submitted file without a credit report waits here for its Aadhaar result.
+    const waitingForAadhaar = plan.status === "checks_pending" && Array.isArray(plan.required_checks) && !plan.required_checks.includes("credit_report");
+    if (plan.status !== "needs_decision" && !waitingForAadhaar) return;
     await advanceFile(plan.id, { trigger: "document" });
   } catch (err) {
     console.error("[other-finance] refresh after document failed:", err);
@@ -452,6 +484,13 @@ export async function advanceWaitingFiles(dealerCode: string): Promise<AdvanceRe
   const out: AdvanceResult[] = [];
   for (const r of rows) {
     try {
+      // E-409 — a file submitted on WhatsApp with a short wallet starts its checks (and pays) now.
+      const { resumeSubmit } = await import("./submit");
+      const resumed = await resumeSubmit(r.id);
+      if (resumed) {
+        if (resumed === "started") out.push({ plan: await requirePlan(r.id), verification: null, stage: "no_change", message: "Checks started" });
+        continue;
+      }
       out.push(await advanceFile(r.id, { trigger: "recharge" }));
     } catch (err) {
       console.error("[other-finance] advance after recharge failed:", r.id, err);

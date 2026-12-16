@@ -6,17 +6,26 @@
  * Off by default (other_finance_dealer_configs.customer_reminders). Texts: the
  * EMI module's APPROVED text for the kind when one exists (its {lender} is the
  * dealer's name), else the English fallback. SMS goes through Exotel under the
- * EMI kind's DLT template id; without one it is logged as skipped. WhatsApp
- * goes to the customer's lead chat. One message per (instalment, kind, channel).
+ * EMI kind's DLT template id; without one it is logged as skipped.
+ *
+ * WhatsApp (E-409, the Sales Head's choice per dealer and reminder):
+ *   dedicated  the reminder's own approved Meta template (emi_due_3d_hi, …,
+ *              named in Settings › EMI messages) — the whole reminder arrives
+ *              even when the customer has not written for days.
+ *   general    "your attention is needed"; the reminder text follows only when
+ *              the customer replies. Also used while the own template has no
+ *              approved text yet, and the message log says so.
+ * One message per (instalment, kind, channel).
  */
 import { and, desc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { dealers, leads, otherFinanceDealerConfigs, otherFinanceInstallments, otherFinancePayments, otherFinancePlans } from "@/lib/db/schema";
-import { fmtAmount, fmtDay, smsValues } from "@/lib/emi-messages/rules";
-import { alreadySent, customerPhone, logCustomerMessage } from "./customer-messages";
+import { fmtAmount, fmtDay, mobile10, smsValues, templateParams } from "@/lib/emi-messages/rules";
+import { customerPhone, finishCustomerMessage, logCustomerMessage } from "./customer-messages";
 import type { PlanRow } from "./files";
 import { FALLBACK_TEXT, daysFromDue, dedupeKey, fillReminder, kindForOffset, type ReminderKind, type ReminderValues } from "./reminder-rules";
 import { reminderSettingsOf } from "./settings";
+import { waTemplateChoice } from "./wa-config";
 
 const istToday = (d: Date) => new Date(d.getTime() + 5.5 * 3_600_000).toISOString().slice(0, 10);
 
@@ -25,47 +34,65 @@ async function dealerName(code: string) {
   return (d?.company || d?.owner || code).trim();
 }
 
-interface Texts { text: string; dlt: string | null; smsText: string | null }
+interface Texts {
+  text: string;
+  dlt: string | null;
+  smsText: string | null;
+  /** The reminder's own Meta template — only when its text is marked approved. */
+  wa: { name: string; lang: string; text: string } | null;
+}
 
 async function textsFor(kind: ReminderKind): Promise<Texts> {
   try {
     const { getEmiMessagesSettings } = await import("@/lib/emi-messages/settings");
     const s = await getEmiMessagesSettings();
     const cfg = s.messages[kind];
-    return { text: cfg?.text || FALLBACK_TEXT[kind], dlt: cfg?.dltTemplateId?.trim() || null, smsText: cfg?.smsText?.trim() || null };
+    return { text: cfg?.text || FALLBACK_TEXT[kind], dlt: cfg?.dltTemplateId?.trim() || null, smsText: cfg?.smsText?.trim() || null, wa: cfg?.text && cfg.waTemplate.trim() ? { name: cfg.waTemplate.trim(), lang: s.waLanguage, text: cfg.text } : null };
   } catch {
-    return { text: FALLBACK_TEXT[kind], dlt: null, smsText: null };
+    return { text: FALLBACK_TEXT[kind], dlt: null, smsText: null, wa: null };
   }
 }
 
-async function deliver(plan: PlanRow, kind: ReminderKind, values: ReminderValues, anchor: { installmentId?: string | null; paymentId?: string | null }, channels: { sms: boolean; whatsapp: boolean }) {
+async function deliver(plan: PlanRow, kind: ReminderKind, values: ReminderValues, anchor: { installmentId?: string | null; paymentId?: string | null }, channels: { sms: boolean; whatsapp: boolean }, cfg: { wa_templates?: unknown }) {
   const { phone, name } = await customerPhone(plan.lead_id);
   const v = { ...values, name: values.name || name };
   const t = await textsFor(kind);
   const result = { sms: "skipped" as string, whatsapp: "skipped" as string };
   if (channels.whatsapp) {
     const key = dedupeKey({ ...anchor, planId: plan.id, kind, channel: "whatsapp" });
-    if (!(await alreadySent(key))) {
-      const body = fillReminder(t.text, v);
+    const body = fillReminder(t.text, v);
+    if (await logCustomerMessage({ plan, installmentId: anchor.installmentId, kind, channel: "whatsapp", dedupeKey: key, phone, body, status: "skipped", error: "sending" })) {
       let status: "sent" | "failed" | "skipped" = "skipped";
       let error: string | null = null;
+      let providerId: string | null = null;
+      const own = waTemplateChoice(cfg, kind) === "dedicated" ? t.wa : null;
+      const to = mobile10(phone);
       try {
-        const { pushToLeadCustomer } = await import("@/lib/whatsapp/lead-push");
-        const r = await pushToLeadCustomer(plan.lead_id, { prompt: { kind: "text", body }, nudge: { template: "lead_action", params: [v.name, plan.file_no, "your EMI"] } });
-        status = r === "none" ? "skipped" : "sent";
-        if (r === "none") error = "no WhatsApp chat / phone";
+        if (own && to) {
+          const { getAdapter } = await import("@/lib/whatsapp");
+          const r = await getAdapter().sendTemplate(`91${to}`, own.name, own.lang, templateParams(own.text, { ...v }));
+          providerId = r.providerMessageId ?? null;
+          status = !r.ok ? "failed" : providerId ? "sent" : "skipped";
+          error = !r.ok ? (r.error ?? "send failed") : providerId ? null : "not sent (dry run or not the live site)";
+        } else {
+          const { pushToLeadCustomer } = await import("@/lib/whatsapp/lead-push");
+          const r = await pushToLeadCustomer(plan.lead_id, { prompt: { kind: "text", body }, nudge: { template: "lead_action", params: [v.name, plan.file_no, "your EMI"] } });
+          status = r === "none" ? "skipped" : "sent";
+          if (r === "none") error = "no WhatsApp chat / phone";
+          else if (waTemplateChoice(cfg, kind) === "dedicated") error = "general alert used: this reminder has no approved template text (Settings › EMI messages)";
+        }
       } catch (err) {
         status = "failed";
         error = err instanceof Error ? err.message : String(err);
       }
-      await logCustomerMessage({ plan, installmentId: anchor.installmentId, kind, channel: "whatsapp", dedupeKey: key, phone, body, status, error });
+      await finishCustomerMessage(key, { status, error, providerId });
       result.whatsapp = status;
     }
   }
   if (channels.sms) {
     const key = dedupeKey({ ...anchor, planId: plan.id, kind, channel: "sms" });
-    if (!(await alreadySent(key))) {
-      const body = fillReminder(t.smsText || t.text, smsValues(v as Record<string, string>) as unknown as ReminderValues);
+    const body = fillReminder(t.smsText || t.text, smsValues(v as Record<string, string>) as unknown as ReminderValues);
+    if (await logCustomerMessage({ plan, installmentId: anchor.installmentId, kind, channel: "sms", dedupeKey: key, phone, body, status: "skipped", error: "sending" })) {
       let status: "sent" | "failed" | "skipped" = "skipped";
       let error: string | null = null;
       let providerId: string | null = null;
@@ -83,7 +110,7 @@ async function deliver(plan: PlanRow, kind: ReminderKind, values: ReminderValues
           error = err instanceof Error ? err.message : String(err);
         }
       }
-      await logCustomerMessage({ plan, installmentId: anchor.installmentId, kind, channel: "sms", dedupeKey: key, phone, body, status, error, providerId });
+      await finishCustomerMessage(key, { status, error, providerId });
       result.sms = status;
     }
   }
@@ -132,6 +159,7 @@ export async function runCustomerReminders(now: Date = new Date(), only?: string
           },
           { installmentId: inst.id },
           channels,
+          cfg,
         );
         if (r.sms === "sent" || r.whatsapp === "sent") row.sent++;
         else row.skipped++;
@@ -170,6 +198,7 @@ export async function sendReceivedForPayment(plan: PlanRow, paymentId: string): 
       },
       { paymentId: pay.id },
       { sms: rs.sms, whatsapp: rs.whatsapp },
+      cfg,
     );
   } catch (err) {
     console.warn("[other-finance/reminders] received message failed:", err instanceof Error ? err.message : err);

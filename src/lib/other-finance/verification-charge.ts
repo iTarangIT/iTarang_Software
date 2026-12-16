@@ -2,7 +2,7 @@
  * Other/Self Finance — per-check charges and the one-time full-file fee
  * (E-408, Kartik review 10 Dec 2026).
  *
- * The dealer picks a charge mode on the wallet page:
+ * The Sales Head sets a charge mode per dealer (E-409; the dealer cannot change it):
  *   - "step"      — Aadhaar / PAN / Bank / RC are each charged ONCE per file,
  *                   on the first SUCCESSFUL result (a failed check retries for
  *                   free); the credit report keeps the processing charge and
@@ -21,11 +21,11 @@ import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { leads, otherFinancePlans } from "@/lib/db/schema";
 import { isOtherFinance } from "@/lib/leads/payment-method";
-import { isChargeMode, VERIFICATION_LABELS, VERIFICATION_TYPES, type ChargeMode, type EffectivePrices, type VerificationType } from "./rules";
+import { isChargeMode, planChecks, VERIFICATION_LABELS, VERIFICATION_TYPES, type ChargeMode, type EffectivePrices, type VerificationType } from "./rules";
 
 type PlanModeFields = { charge_mode?: string | null };
 
-/** The mode that applies to a file: frozen on the file, else the dealer's current choice. */
+/** The mode that applies to a file: frozen on the file, else the dealer's current setting. */
 export function planChargeMode(plan: PlanModeFields | null | undefined, prices: Pick<EffectivePrices, "charge_mode">): ChargeMode {
   return isChargeMode(plan?.charge_mode) ? plan!.charge_mode as ChargeMode : prices.charge_mode;
 }
@@ -74,6 +74,8 @@ export async function chargeVerificationOnce(leadId: string, verificationType: s
     const [{ effectivePrices }, { postDealerCharge, InsufficientFundsError }] = await Promise.all([import("./settings"), import("./wallet")]);
     const prices = await effectivePrices(plan.dealer_code);
     if (planChargeMode(plan, prices) === "full_file") return 0;
+    // E-409 — a check this file does not need is never charged, even when run by hand.
+    if (!planChecks(plan, prices).includes(type)) return 0;
     const amount = prices.verification_prices[type];
     if (!(amount > 0)) return 0;
     try {
@@ -115,7 +117,7 @@ export class FullFileChargeError extends Error {
 }
 
 /**
- * At KYC Submit: freeze the dealer's charge mode on the file and, in
+ * At KYC Submit: freeze the dealer's charge mode and required checks on the file and, in
  * full-file mode, take the one-time fee (idempotent). Throws
  * FullFileChargeError (402) when the wallet cannot cover the fee.
  * Returns { mode, charged }.
@@ -129,12 +131,14 @@ export async function freezeModeAndChargeAtSubmit(leadId: string, by: string | n
     import("./rules"),
   ]);
   const prices = await effectivePrices(plan.dealer_code);
-  // The dealer's current choice applies while nothing has been charged on the
+  // The dealer's current setting applies while nothing has been charged on the
   // file yet; once a step charge was taken the file stays step-by-step.
   const nothingCharged = !plan.processing_charge_ledger_id && !plan.full_file_charge_ledger_id && Object.keys(paidChecks(plan)).length === 0;
   const mode: ChargeMode = nothingCharged ? prices.charge_mode : planChargeMode(plan, prices);
+  // E-409 — the required checks are frozen the same way; their presence also marks the file as submitted.
+  const required_checks = nothingCharged || !Array.isArray(plan.required_checks) ? prices.checks : planChecks(plan, prices);
   if (mode !== "full_file") {
-    if (plan.charge_mode !== mode) await db.update(otherFinancePlans).set({ charge_mode: mode, updated_at: new Date() }).where(eq(otherFinancePlans.id, plan.id));
+    await db.update(otherFinancePlans).set({ charge_mode: mode, required_checks, updated_at: new Date() }).where(eq(otherFinancePlans.id, plan.id));
     return { mode, charged: 0 };
   }
   const amount = prices.full_file_charge;
@@ -157,7 +161,7 @@ export async function freezeModeAndChargeAtSubmit(leadId: string, by: string | n
         : null;
       await tx
         .update(otherFinancePlans)
-        .set({ charge_mode: "full_file", full_file_charge_ledger_id: line?.id ?? null, updated_at: new Date() })
+        .set({ charge_mode: "full_file", required_checks, full_file_charge_ledger_id: line?.id ?? null, updated_at: new Date() })
         .where(eq(otherFinancePlans.id, plan.id));
       return amount > 0 ? amount : 0;
     });
@@ -169,6 +173,19 @@ export async function freezeModeAndChargeAtSubmit(leadId: string, by: string | n
     }
     throw err;
   }
+}
+
+/** KYC was submitted on this file (freezeModeAndChargeAtSubmit ran, or the E-409 migration stamped an older file). */
+export function isSubmitted(plan: { required_checks?: unknown } | null | undefined): boolean {
+  return Array.isArray(plan?.required_checks);
+}
+
+/** A full-file file whose one-time fee is still to be taken. A ₹0 fee is settled by submitting. */
+export function fullFileFeeDue(
+  plan: { charge_mode?: string | null; full_file_charge_ledger_id?: string | null; required_checks?: unknown },
+  prices: Pick<EffectivePrices, "full_file_charge">,
+): boolean {
+  return isFullFilePlan(plan) && !plan.full_file_charge_ledger_id && !(prices.full_file_charge <= 0 && isSubmitted(plan));
 }
 
 /**

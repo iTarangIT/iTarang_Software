@@ -8,6 +8,8 @@
  *   - PAN / Bank / RC: run straight away from the numbers already captured
  *     (skipped, not failed, when a number is missing).
  *   - Credit report: the existing advanceFile path.
+ *   - Only the checks the Sales Head requires for this dealer run (E-409); the
+ *     list is frozen on the file at Submit.
  *
  * Every SUCCESSFUL check is charged once (step mode) through
  * chargeVerificationOnce; a check that already succeeded is never re-run.
@@ -17,6 +19,7 @@ import { and, desc, eq, inArray } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { digilockerTransactions, kycVerifications, leads } from "@/lib/db/schema";
 import { isOtherFinance } from "@/lib/leads/payment-method";
+import { CHECK_KEYS, planChecks, type CheckKey } from "./rules";
 import { chargeVerificationOnce } from "./verification-charge";
 
 const LIVE_DIGI = ["initiated", "link_sent", "link_opened", "consent_given"];
@@ -57,15 +60,24 @@ export interface AutoVerifyResult {
   digilocker: { url: string | null; transactionId: string | null } | null;
 }
 
-/** Start every check that has not succeeded yet. Safe to call again. */
+/** The checks this lead's file needs. */
+export async function requiredChecksFor(leadId: string): Promise<CheckKey[]> {
+  const [{ getPlanByLead }, { effectivePrices }] = await Promise.all([import("./files"), import("./settings")]);
+  const plan = await getPlanByLead(leadId);
+  return plan ? planChecks(plan, await effectivePrices(plan.dealer_code)) : [...CHECK_KEYS];
+}
+
+/** Start every required check that has not succeeded yet. Safe to call again. */
 export async function runAutoVerification(leadId: string, opts: { callbackBase: string | null }): Promise<AutoVerifyResult> {
   const out: AutoVerifyResult = { ran: [], skipped: [], digilocker: null };
   const [lead] = await db.select({ pm: leads.payment_method }).from(leads).where(eq(leads.id, leadId)).limit(1);
   if (!isOtherFinance(lead?.pm)) return out;
-  const rows = await primaryRows(leadId);
+  const [rows, checks] = await Promise.all([primaryRows(leadId), requiredChecksFor(leadId)]);
 
   // Aadhaar — DigiLocker link to the customer (no second session while one is live).
-  if (succeeded(rows, "aadhaar")) {
+  if (!checks.includes("aadhaar")) {
+    out.skipped.push({ type: "aadhaar", reason: "not required for this dealer" });
+  } else if (succeeded(rows, "aadhaar")) {
     out.skipped.push({ type: "aadhaar", reason: "already verified" });
   } else {
     const live = await liveDigilocker(leadId);
@@ -95,6 +107,10 @@ export async function runAutoVerification(leadId: string, opts: { callbackBase: 
   // PAN / Bank / RC — straight from the captured numbers.
   const { runNbfcDocVerification } = await import("@/lib/nbfc/run-verification");
   for (const docKey of ["pan", "bank", "rc"] as const) {
+    if (!checks.includes(docKey)) {
+      out.skipped.push({ type: docKey, reason: "not required for this dealer" });
+      continue;
+    }
     if (succeeded(rows, docKey)) {
       out.skipped.push({ type: docKey, reason: "already verified" });
       continue;
@@ -158,8 +174,8 @@ export async function pollDigilockerResult(leadId: string): Promise<{ status: st
   }
   const rows = await primaryRows(leadId);
   const aadhaar = rows.find((r) => r.type === "aadhaar" && (r.applicant ?? "primary") === "primary")?.status ?? null;
-  if (aadhaar === "success") {
-    await chargeSucceededChecks(leadId);
+  if (aadhaar === "success" || aadhaar === "failed") {
+    if (aadhaar === "success") await chargeSucceededChecks(leadId);
     try {
       const { refreshByLead } = await import("./files");
       await refreshByLead(leadId);

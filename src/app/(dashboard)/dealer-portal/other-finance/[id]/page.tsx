@@ -246,7 +246,10 @@ function VerificationDetails({ d }: { d: Detail }) {
 function VerificationTab({ d, reload }: { d: Detail; reload: () => void }) {
     const v = d.verification; const p = d.plan;
     const [busy, setBusy] = useState(false);
-    const needed = d.prices.processing_charge;
+    const full = p.charge_mode ? p.charge_mode === 'full_file' : d.prices.charge_mode === 'full_file';
+    const reportOn = d.checks.includes('credit_report');
+    // A file not submitted yet needs its whole plan up front; after Submit only the report is left to pay.
+    const needed = full ? d.prices.full_file_charge : Array.isArray(p.required_checks) ? d.prices.processing_charge : d.prices.upfront;
     const recheck = async () => {
         setBusy(true);
         try { const r = await api<{ message: string }>(`/api/dealer/other-finance/files/${p.id}/recheck`, { method: 'POST' }); toast.success(r.message ?? 'Checked'); reload(); }
@@ -259,7 +262,7 @@ function VerificationTab({ d, reload }: { d: Detail; reload: () => void }) {
             <VerificationLinkCard planId={p.id} />
             {p.status === 'waiting_wallet' && (
                 <Card className="flex flex-col gap-4 border-amber-200 bg-gradient-to-br from-amber-50 to-orange-50 p-5 md:flex-row md:items-center md:justify-between">
-                    <div className="flex items-start gap-3"><div className="rounded-xl bg-amber-100 p-2.5 text-amber-700"><AlertTriangle className="h-5 w-5" /></div><div><p className="font-bold text-amber-900">Credit report waiting — recharge {money(needed)}</p><p className="mt-0.5 text-sm text-amber-800">Your wallet has {money(d.wallet_balance)}. The customer’s credit report runs the moment the balance covers {money(needed)}; the results then come to you.</p></div></div>
+                    <div className="flex items-start gap-3"><div className="rounded-xl bg-amber-100 p-2.5 text-amber-700"><AlertTriangle className="h-5 w-5" /></div><div><p className="font-bold text-amber-900">File waiting — this file needs {money(needed)}</p><p className="mt-0.5 text-sm text-amber-800">Your wallet has {money(d.wallet_balance)}. The checks go on the moment the balance covers {money(needed)}; the results then come to you.</p></div></div>
                     <div className="flex gap-2"><Btn href="/dealer-portal/other-finance/wallet">Recharge now</Btn><Btn variant="secondary" onClick={recheck} loading={busy}><RefreshCw className="h-4 w-4" /> Re-check</Btn></div>
                 </Card>
             )}
@@ -282,11 +285,11 @@ function VerificationTab({ d, reload }: { d: Detail; reload: () => void }) {
                     <h3 className="flex items-center gap-2 text-sm font-bold text-gray-900"><ShieldCheck className="h-4 w-4 text-[#0047AB]" /> Credit report</h3>
                     <div className="mt-4 flex items-center gap-5"><ScoreRing score={v?.credit_score ?? null} />
                         <div className="text-sm text-gray-600">
-                            <p className="font-semibold text-gray-900">{v?.credit_report_status === 'done' || v?.credit_report_status === 'success' ? 'Report received' : v?.credit_report_status === 'failed' ? 'Report failed' : v?.credit_report_status === 'running' ? 'Running…' : 'Not run yet'}</p>
-                            <p className="mt-1 text-xs">{v?.credit_report_mode === 'auto' ? 'Runs automatically once consent + wallet are in.' : 'iTarang runs it by hand for your dealership.'}</p>
+                            <p className="font-semibold text-gray-900">{v?.credit_report_status === 'done' || v?.credit_report_status === 'success' ? 'Report received' : v?.credit_report_status === 'failed' ? 'Report failed' : v?.credit_report_status === 'running' ? 'Running…' : !reportOn ? 'Not needed for this file' : 'Not run yet'}</p>
+                            <p className="mt-1 text-xs">{!reportOn ? 'iTarang has switched the credit report off for your dealership.' : v?.credit_report_mode === 'auto' ? 'Runs automatically once consent + wallet are in.' : 'iTarang runs it by hand for your dealership.'}</p>
                             {v?.credit_report_run_at && <p className="mt-1 text-xs text-gray-400">{fmtDateTime(v.credit_report_run_at)}{v.credit_report_runs > 1 ? ` · ${v.credit_report_runs} runs` : ''}</p>}
                             {v?.credit_report_error && <p className="mt-1 text-xs text-rose-600">{v.credit_report_error}</p>}
-                            <p className="mt-2 text-xs text-gray-400">Charged {money(d.prices.processing_charge)} once, on success.</p>
+                            {reportOn && <p className="mt-2 text-xs text-gray-400">{full ? `Included in the one-time payment of ${money(d.prices.full_file_charge)}.` : `Charged ${money(d.prices.processing_charge)} once, on success.`}</p>}
                             {d.credit_report_download && <a href={`/api/dealer/other-finance/files/${p.id}/credit-report`} className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-gray-200 px-3 py-1.5 text-xs font-semibold text-[#0047AB] hover:bg-blue-50"><Download className="h-3.5 w-3.5" /> Download credit report</a>}
                         </div>
                     </div>
@@ -452,7 +455,7 @@ function HistoryTab({ d }: { d: Detail }) {
             </Card>
             <Card className="lg:col-span-2">
                 <div className="border-b border-gray-100 px-5 py-4"><h3 className="text-sm font-bold text-gray-900">Wallet lines for this file</h3></div>
-                {d.ledger.length === 0 ? <EmptyState title="No charges yet" body="The processing charge posts when the credit report succeeds; the disbursal charge at dispatch." /> : (
+                {d.ledger.length === 0 ? <EmptyState title="No charges yet" body={d.prices.charge_mode === 'full_file' ? `The one-time payment of ${money(d.prices.full_file_charge)} is taken when you submit the KYC.` : 'Each check is charged when it succeeds, then dispatch.'} /> : (
                     <ul className="divide-y divide-gray-50">{d.ledger.map((l) => { const a = Number(l.amount); return <li key={l.id} className="flex items-center justify-between px-5 py-3 text-sm"><div><p className="font-medium text-gray-800">{KIND_LABELS[l.kind] ?? l.kind}{l.charge_type ? ` · ${l.charge_type}` : ''}</p><p className="text-xs text-gray-500">{l.description}</p><p className="text-[11px] text-gray-400">{fmtDateTime(l.created_at)}</p></div><p className={`font-semibold ${a >= 0 ? 'text-emerald-700' : 'text-gray-900'}`}>{a >= 0 ? '+' : '−'}{money(Math.abs(a))}</p></li>; })}</ul>
                 )}
             </Card>
@@ -472,7 +475,7 @@ function CancelModal({ open, onClose, d, reload }: { open: boolean; onClose: () 
     return (
         <Modal open={open} onClose={onClose} title="Stop this file" footer={<><Btn variant="secondary" onClick={onClose}>Keep it</Btn><Btn variant="danger" onClick={go} loading={busy} disabled={reason.trim().length < 3}>{as === 'converted_to_cash' ? 'Switch to cash' : 'Stop file'}</Btn></>}>
             <div className="space-y-4 text-sm text-gray-700">
-                <p>{dispatched ? `The plan is active. Stopping it inside ${d.prices.refund_days_after_dispatch} days of dispatch refunds the ${money(d.prices.disbursal_charge)} disbursal charge; the ${money(d.prices.processing_charge)} report charge stays.` : 'Nothing more is charged. The report charge, if already taken, stays.'}</p>
+                <p>{d.plan.charge_mode === 'full_file' ? 'The one-time payment covers the whole file and is not refunded.' : dispatched ? `The plan is active. Stopping it inside ${d.prices.refund_days_after_dispatch} days of dispatch refunds the ${money(d.prices.disbursal_charge)} disbursal charge; the ${money(d.prices.processing_charge)} report charge stays.` : 'Nothing more is charged. The report charge, if already taken, stays.'}</p>
                 <div className="flex flex-wrap gap-2">{(['cancelled', 'converted_to_cash'] as const).map((v) => <button key={v} onClick={() => setAs(v)} className={`rounded-full border px-3.5 py-1.5 text-sm font-semibold ${as === v ? 'border-[#0047AB] bg-[#0047AB] text-white' : 'border-gray-200 text-gray-700'}`}>{v === 'cancelled' ? 'Cancel the file' : 'Customer paying cash instead'}</button>)}</div>
                 <Field label="Reason"><input className={inputCls} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. customer changed their mind" autoFocus /></Field>
             </div>

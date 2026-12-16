@@ -27,7 +27,7 @@ import { registerLeadState } from "./lead-states";
 import { registerLeadAction } from "./leadActionReply";
 import { loadSession, mergeContext, reply, replyList, setSession, type Ctx, type SessionRow } from "./session-store";
 import type { InboundEvent, ListRow, ReplyButton } from "./types";
-import { rupees } from "@/lib/other-finance/rules";
+import { rupees, type EffectivePrices } from "@/lib/other-finance/rules";
 
 export const DC_OF_MENU = "DC_OF_MENU";
 export const DC_OF_WALLET = "DC_OF_WALLET";
@@ -100,14 +100,6 @@ const MODE_ROWS: ListRow[] = [
   { id: "mode_qr", title: "QR" },
 ];
 
-const RECHARGE_ROWS: ListRow[] = [
-  { id: "rchg_500", title: "₹500" },
-  { id: "rchg_1000", title: "₹1,000" },
-  { id: "rchg_2000", title: "₹2,000" },
-  { id: "rchg_5000", title: "₹5,000" },
-  { id: "rchg_other", title: "Other amount" },
-];
-
 const TENURE_ROWS: ListRow[] = [6, 9, 12, 18, 24].map((m) => ({ id: `ten_${m}`, title: `${m} months` }));
 
 type Mode = "cash" | "upi" | "bank_transfer" | "cheque" | "qr";
@@ -154,6 +146,12 @@ function parseMode(id: string): Mode | null {
   return null;
 }
 
+/** What one file takes from the wallet, in the payment plan iTarang set for the dealer. */
+export function planLine(p: Pick<EffectivePrices, "charge_mode" | "full_file_charge" | "upfront" | "disbursal_charge">): string {
+  if (p.charge_mode === "full_file") return `*One-time payment:* ${rupees(p.full_file_charge)} from your wallet when the file is submitted. Nothing else is charged on it.`;
+  return `*Step-by-step payment:* up to ${rupees(p.upfront)} from your wallet as each check succeeds, then ${rupees(p.disbursal_charge)} at dispatch.`;
+}
+
 // ── Gate at New Lead → payment "Other Finance" ───────────────────────────────
 
 /** onLeadPayment: the dealer tapped *Other Finance*. Refuses (and says why) when the dealer is not enabled. */
@@ -174,9 +172,9 @@ export async function otherFinanceGate(session: SessionRow, dealer: ActiveDealer
     await reply(
       session,
       `💳 *Other/Self Finance* — you finance the customer, iTarang verifies.\n\n` +
-        `This file will use *${rupees(prices.processing_charge)}* from your wallet for the credit report and *${rupees(prices.disbursal_charge)}* at dispatch.\n` +
+        `${planLine(prices)}\n` +
         `Wallet balance: *${rupees(wallet.balance)}* (${wallet.files_left} file${wallet.files_left === 1 ? "" : "s"} left).` +
-        (wallet.blocked ? `\n\n⚠️ Too low for the report — recharge from *menu → Other/Self Finance → Wallet* before the customer signs.` : ""),
+        (wallet.blocked ? `\n\n⚠️ Too low for this file — recharge from *menu → Other/Self Finance → Wallet* before the customer signs.` : ""),
     );
     return { ok: true };
   } catch (err) {
@@ -188,16 +186,20 @@ export async function otherFinanceGate(session: SessionRow, dealer: ActiveDealer
 /** finalizeLead(): consent is in — open/move the file and say what happens next. */
 export async function afterLeadSubmitted(dealer: ActiveDealer, leadId: string): Promise<string | null> {
   try {
-    const { afterLeadSaved, afterConsentOrSubmit } = await import("@/lib/other-finance/hooks");
+    const { afterLeadSaved } = await import("@/lib/other-finance/hooks");
     const opened = await afterLeadSaved({ leadId, dealerCode: dealer.dealerCode, paymentMethod: "other_finance", userId: dealer.uploaderId, channel: "whatsapp" });
     if (!opened) return null;
-    await afterConsentOrSubmit(leadId, "consent");
+    // E-409 — wallet, payment plan and checks, exactly as the web Submit does.
+    const { submitFromChat } = await import("@/lib/other-finance/submit");
+    await submitFromChat(leadId, dealer.uploaderId);
     const { getPlanByLead } = await import("@/lib/other-finance/files");
     const plan = await getPlanByLead(leadId);
     if (!plan) return null;
     switch (plan.status) {
+      case "checks_pending":
+        return `💳 *Other/Self Finance file ${plan.file_no}* — the checks have started. You'll get a message here when the results are ready.`;
       case "waiting_wallet":
-        return `💳 *Other/Self Finance file ${plan.file_no}* — waiting for your wallet. Recharge from *menu → Other/Self Finance → Wallet* and the credit report runs on its own.`;
+        return `💳 *Other/Self Finance file ${plan.file_no}* — waiting for your wallet. Recharge from *menu → Other/Self Finance → Wallet* and the checks start on their own.`;
       case "report_pending":
         return `💳 *Other/Self Finance file ${plan.file_no}* — with iTarang. They will run the credit report and decide; you'll get a message here.`;
       case "needs_decision":
@@ -287,7 +289,7 @@ async function showWallet(session: SessionRow, dealer: ActiveDealer): Promise<vo
   await setSession(session.id, { current_state: DC_OF_WALLET });
   await reply(
     session,
-    `💰 *Wallet*\n\nBalance: *${rupees(w.balance)}*\nEach file costs ${rupees(w.prices.per_file)} → *${w.files_left}* file${w.files_left === 1 ? "" : "s"} left${w.low ? " ⚠️ running low" : ""}.${recent}\n\nPlease tap *Recharge* or send *menu*.`,
+    `💰 *Wallet*\n\nBalance: *${rupees(w.balance)}*\n${planLine(w.prices)}\nOne file costs ${rupees(w.prices.per_file)} → *${w.files_left}* file${w.files_left === 1 ? "" : "s"} left${w.low ? " ⚠️ running low" : ""}.${recent}\n\nPlease tap *Recharge* or send *menu*.`,
     [
       { id: "of_recharge", title: "Recharge" },
       { id: "of_menu", title: "Other/Self Finance" },
@@ -299,54 +301,27 @@ async function onWallet(session: SessionRow, event: InboundEvent, dealer: Active
   const id = txt(event);
   if (id === "of_recharge" || /recharge|top ?up|add/i.test(id)) {
     if (isSalesperson(dealer)) return await denySalesperson(session, dealer);
-    await setSession(session.id, { current_state: DC_OF_RCHG_AMT });
-    await replyList(session, "💳 *Recharge the wallet*\n\nHow much would you like to add?", "Amount", RECHARGE_ROWS);
-    return;
+    return await sendRechargeLink(session, dealer);
   }
   if (id === "of_menu") return await showOtherFinanceMenu(session, dealer);
   if (isMenuWord(id)) return await backToMain(session, dealer);
   return await showWallet(session, dealer);
 }
 
+/**
+ * E-409 — the dealer no longer picks an amount. Only a chat still sitting on the
+ * old amount list lands here; whatever was tapped or typed, the link is for the
+ * amount iTarang set.
+ */
 async function onRechargeAmount(session: SessionRow, event: InboundEvent, dealer: ActiveDealer): Promise<void> {
-  const id = txt(event);
-  if (isMenuWord(id)) return await backToMain(session, dealer);
-  if (id === "rchg_other") {
-    await setSession(session.id, { current_state: DC_OF_RCHG_OTHER });
-    await reply(session, "Reply with the amount only — e.g. *1500*");
-    return;
-  }
-  const m = /^rchg_(\d+)$/.exec(id);
-  const amount = m ? Number(m[1]) : parseRupees(id);
-  if (!amount) {
-    await replyList(session, "Please tap an amount, or *Other amount* to type one.", "Amount", RECHARGE_ROWS);
-    return;
-  }
-  await sendRechargeLink(session, dealer, amount);
+  if (isMenuWord(txt(event))) return await backToMain(session, dealer);
+  await sendRechargeLink(session, dealer);
 }
 
-async function onRechargeOther(session: SessionRow, event: InboundEvent, dealer: ActiveDealer): Promise<void> {
-  const id = txt(event);
-  if (isMenuWord(id)) return await backToMain(session, dealer);
-  const amount = parseRupees(id);
-  if (!amount) {
-    await reply(session, "That doesn't look like an amount. Reply with the number only — e.g. *1500*");
-    return;
-  }
-  await sendRechargeLink(session, dealer, amount);
-}
-
-async function sendRechargeLink(session: SessionRow, dealer: ActiveDealer, amount: number): Promise<void> {
+/** A payment link for the recharge amount the Sales Head set for this dealer. */
+async function sendRechargeLink(session: SessionRow, dealer: ActiveDealer): Promise<void> {
   const { effectivePrices } = await import("@/lib/other-finance/settings");
-  const prices = await effectivePrices(dealer.dealerCode);
-  if (amount < prices.recharge_min) {
-    await reply(session, `Minimum recharge is *${rupees(prices.recharge_min)}*. Reply with the amount only — e.g. *${prices.recharge_min}*`);
-    return;
-  }
-  if (amount > 200000) {
-    await reply(session, "Maximum is ₹2,00,000 per payment. Reply with a smaller amount.");
-    return;
-  }
+  const amount = (await effectivePrices(dealer.dealerCode)).recharge_amount;
   try {
     const { checkoutConfigured, getRazorpay } = await import("@/lib/razorpay");
     if (!checkoutConfigured()) {
@@ -370,7 +345,7 @@ async function sendRechargeLink(session: SessionRow, dealer: ActiveDealer, amoun
     await setSession(session.id, { current_state: DC_OF_WALLET });
     await reply(
       session,
-      `💳 *Pay ${rupees(amount)} here:*\n${link.short_url ?? ""}\n\nThe link works for 30 minutes. Your wallet is credited the moment the payment lands, and any file waiting on the wallet moves on by itself.\n\nSend *menu* when done.`,
+      `💳 *Wallet recharge — pay ${rupees(amount)} here:*\n${link.short_url ?? ""}\n\nThe link works for 30 minutes. Your wallet is credited the moment the payment lands, and any file waiting on the wallet moves on by itself.\n\nSend *menu* when done.`,
     );
   } catch (err) {
     console.error("[WhatsApp/other-finance] payment link failed:", err);
@@ -1102,7 +1077,7 @@ async function onDeviceList(session: SessionRow, event: InboundEvent, dealer: Ac
 registerLeadState(DC_OF_MENU, onMenu, { rerenderOnGreeting: false });
 registerLeadState(DC_OF_WALLET, onWallet);
 registerLeadState(DC_OF_RCHG_AMT, onRechargeAmount);
-registerLeadState(DC_OF_RCHG_OTHER, onRechargeOther);
+registerLeadState(DC_OF_RCHG_OTHER, onRechargeAmount);
 registerLeadState(DC_OF_FILES, onFiles);
 registerLeadState(DC_OF_COLLECT, onCollections);
 registerLeadState(DC_OF_EMI_PICK, onEmiPick);
@@ -1140,8 +1115,7 @@ registerLeadAction("ofp_later", async (session, _event, dealer) => {
 });
 registerLeadAction("ofp_rchg", async (session, _event, dealer) => {
   if (isSalesperson(dealer)) return await denySalesperson(session, dealer);
-  await setSession(session.id, { current_state: DC_OF_RCHG_AMT });
-  await replyList(session, "💳 *Recharge the wallet*\n\nHow much would you like to add?", "Amount", RECHARGE_ROWS);
+  await sendRechargeLink(session, dealer);
 });
 // E-405 Phase 2 — pushed after an approved switch-off: "Record EMI" / "Request switch-on".
 registerLeadAction("ofp_emi", async (session, _event, dealer, leadId) => {
