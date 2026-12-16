@@ -15,6 +15,9 @@
  *      without confirmation, accepted with it
  *   6. collections — week window totals (due / collected / pending) + CSV rows
  */
+// Nothing leaves this process: WhatsApp dry run, email / SMS / provider keys blanked.
+process.env.WA_DRY_RUN = "1";
+for (const k of Object.keys(process.env)) if (/RAZORPAY|EXOTEL|SMTP|MAIL|RESEND|MSG91|DECENTRO|DIGIO|VAPID/.test(k)) process.env[k] = "";
 export {};
 
 const DEALER = process.env.OF_DEALER || "ACC-ITARANG-001";
@@ -50,7 +53,7 @@ async function main() {
 
   // Snapshot what we change.
   const [cfgRow] = await db.select().from(otherFinanceDealerConfigs).where(eq(otherFinanceDealerConfigs.dealer_code, DEALER)).limit(1);
-  const savedPlan = { charge_mode: plan.charge_mode, verification_charges: plan.verification_charges, full_file_charge_ledger_id: plan.full_file_charge_ledger_id, processing_charge_ledger_id: plan.processing_charge_ledger_id };
+  const savedPlan = { required_checks: plan.required_checks, charge_mode: plan.charge_mode, verification_charges: plan.verification_charges, full_file_charge_ledger_id: plan.full_file_charge_ledger_id, processing_charge_ledger_id: plan.processing_charge_ledger_id };
   const balance0 = wallet.n((await wallet.getOrCreateDealerWallet(DEALER)).balance);
   const t0 = new Date();
   const createdPayments: string[] = [];

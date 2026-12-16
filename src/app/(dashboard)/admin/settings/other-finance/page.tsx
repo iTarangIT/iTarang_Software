@@ -13,7 +13,7 @@ export default async function OtherFinanceSettingsPage() {
         <h1 className="text-2xl font-semibold tracking-tight text-ink">Other/Self Finance</h1>
         <p className="mt-1 text-sm text-ink-muted">
           When a dealer finances the customer themselves, iTarang verifies the customer and keeps the EMI book, and is paid from the
-          dealer&rsquo;s <strong>prepaid wallet</strong>: one charge when the credit report runs, one at dispatch. These are the defaults for
+          dealer&rsquo;s <strong>prepaid wallet</strong>: one full amount per file, or step by step. These are the defaults for
           every dealer; a dealer&rsquo;s own page can override any of them.
         </p>
       </header>

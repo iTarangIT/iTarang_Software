@@ -4,12 +4,17 @@
  * by a bell, email or WhatsApp failure.
  *
  *   bell + email  → emit() (dealer logins of the file, Admin / Sales Head)
- *   WhatsApp      → pushToLeadDealer() — the DEALER's chat only, never the customer
+ *   WhatsApp      → pushToLeadDealer() — the DEALER's chat only, never the customer.
+ *                   Which messages and which template: the Sales Head, per
+ *                   dealer (E-409, wa-config.ts). The bell is always sent.
  */
 import { desc, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { leads, otherFinancePlans as otherFinancePlansRef } from "@/lib/db/schema";
 import { rupees } from "./rules";
+import type { NudgeSpec } from "@/lib/whatsapp/outbound";
+import { resolveTemplate } from "@/lib/whatsapp/templates";
+import { waEventOn, waTemplateFor, type OfWaEvent } from "./wa-config";
 import { leadActionId } from "@/lib/whatsapp/leadActionButton";
 
 type PlanLike = {
@@ -64,14 +69,22 @@ async function bell(input: {
   }
 }
 
-async function dealerWhatsApp(leadId: string, body: string, what: string, buttons?: Array<{ id: string; title: string }>) {
+async function dealerWhatsApp(
+  event: OfWaEvent,
+  plan: Pick<PlanLike, "lead_id" | "dealer_code">,
+  body: string,
+  what: string,
+  opts: { buttons?: Array<{ id: string; title: string }>; /** Parameters of the event's own template. */ params?: string[] } = {},
+) {
   try {
+    const { getDealerConfig } = await import("./settings");
+    const cfg = await getDealerConfig(plan.dealer_code);
+    if (!waEventOn(cfg, event)) return;
     const { pushToLeadDealer } = await import("@/lib/whatsapp/lead-push");
-    const { customer, ref } = await leadBits(leadId);
-    await pushToLeadDealer(leadId, {
-      prompt: { kind: "text", body, buttons },
-      nudge: { template: "lead_action", params: [customer, ref, what] },
-    });
+    const { customer, ref } = await leadBits(plan.lead_id);
+    const template = opts.params ? waTemplateFor(cfg, event, (k) => !!resolveTemplate(k)) : "lead_action";
+    const nudge: NudgeSpec = { template, params: template === "lead_action" ? [customer, ref, what] : opts.params! };
+    await pushToLeadDealer(plan.lead_id, { prompt: { kind: "text", body, buttons: opts.buttons }, nudge });
   } catch (err) {
     console.warn("[other-finance/notify] WhatsApp failed:", err instanceof Error ? err.message : err);
   }
@@ -101,20 +114,24 @@ export async function notifyWalletShort(plan: PlanLike, balance: number, needed:
   const { customer } = await leadBits(plan.lead_id);
   await bell({
     type: "other_finance.wallet_short",
-    title: "Recharge needed — credit report waiting",
-    message: `Your wallet balance is ${rupees(balance)}; processing ${customer}'s file needs ${rupees(needed)}. Recharge and the report runs by itself.`,
+    title: "Recharge needed — file waiting",
+    message: `Your wallet balance is ${rupees(balance)}; ${customer}'s file needs ${rupees(needed)}. Recharge and the file moves on by itself.`,
     leadId: plan.lead_id,
     dealerHref: "/dealer-portal/other-finance/wallet",
     email: true,
   });
   await dealerWhatsApp(
-    plan.lead_id,
-    `⚠️ Your wallet balance is *${rupees(balance)}* — processing ${customer}'s file needs *${rupees(needed)}*.\n\nThe credit report will run as soon as you recharge.`,
+    "wallet_short",
+    plan,
+    `⚠️ Your wallet balance is *${rupees(balance)}* — ${customer}'s file needs *${rupees(needed)}*.\n\nThe file moves on as soon as you recharge.`,
     "wallet recharge",
-    [
-      { id: leadActionId("ofp_rchg", plan.lead_id), title: "Recharge" },
-      { id: leadActionId("ofp_later", plan.lead_id), title: "Later" },
-    ],
+    {
+      buttons: [
+        { id: leadActionId("ofp_rchg", plan.lead_id), title: "Recharge" },
+        { id: leadActionId("ofp_later", plan.lead_id), title: "Later" },
+      ],
+      params: [rupees(balance), rupees(needed)],
+    },
   );
 }
 
@@ -132,13 +149,17 @@ export async function notifyRechargeReceived(dealerCode: string, amount: number,
 }
 
 /** Balance covers fewer than N files (Settings → low_balance_files). */
-export async function notifyLowBalance(plan: PlanLike, balance: number, filesLeft: number) {
+export async function notifyLowBalance(plan: PlanLike, balance: number, filesLeft: number, perFile: number) {
   await bell({
     type: "other_finance.low_balance",
     title: "Wallet running low",
     message: `Balance ${rupees(balance)} covers ${filesLeft} more file${filesLeft === 1 ? "" : "s"}. Recharge to keep new files moving.`,
     leadId: plan.lead_id,
     dealerHref: "/dealer-portal/other-finance/wallet",
+  });
+  await dealerWhatsApp("low_balance", plan, `⚠️ *Wallet running low* — ${rupees(balance)} covers ${filesLeft} more file${filesLeft === 1 ? "" : "s"}. Recharge to keep new files moving.`, "wallet recharge", {
+    buttons: [{ id: leadActionId("ofp_rchg", plan.lead_id), title: "Recharge" }],
+    params: [rupees(balance), rupees(perFile)],
   });
 }
 
@@ -209,7 +230,15 @@ export async function notifyDecision(
     dealerHref: dealerHref(plan.id),
     email: true,
   });
-  await dealerWhatsApp(plan.lead_id, copy.wa, copy.what, copy.buttons);
+  const result =
+    decision === "rejected" ? "not approved"
+    : decision === "approved_with_condition" ? `approved with a condition${detail.score != null ? `, credit score ${detail.score}` : ""}`
+    : detail.score != null ? `credit score ${detail.score}`
+    : "checks done";
+  await dealerWhatsApp(decision === "ask_document" ? "document_request" : "results", plan, copy.wa, copy.what, {
+    buttons: copy.buttons,
+    params: decision === "ask_document" ? undefined : [customer, result],
+  });
 }
 
 /** Plan confirmed by OTP + battery dispatched (doc §2 rows 11–12). */
@@ -292,7 +321,12 @@ export async function notifyDueDigest(
       email: true,
       data: { dealer_code: dealerCode, due_today: digest.due_today.length, overdue: digest.overdue.length },
     });
-    await dealerWhatsApp(anchor, `📅 *Other/Self Finance — today*\n\n${lines.join("\n")}\n\n${names.join("\n")}\n\nTap *Record EMI* when a customer pays.`, "collections due today");
+    await dealerWhatsApp("collections", { lead_id: anchor, dealer_code: dealerCode }, `📅 *Other/Self Finance — today*\n\n${lines.join("\n")}\n\n${names.join("\n")}\n\nTap *Record EMI* when a customer pays.`, "collections due today", {
+      params: [
+        digest.due_today.length ? `${digest.due_today.length} EMI${digest.due_today.length === 1 ? "" : "s"}, ${rupees(dueAmt)}` : "none",
+        digest.overdue.length ? `${digest.overdue.length} EMI${digest.overdue.length === 1 ? "" : "s"}, ${rupees(odAmt)}` : "none",
+      ],
+    });
   }
 }
 
@@ -344,7 +378,7 @@ export async function notifyDeviceRequestDecided(req: DeviceReqLike, plan: PlanL
   const serial = req.battery_serial ?? plan.file_no;
   if (!o.approved) {
     await bell({ type: "other_finance.device_decided", title: `Switch-${req.type} request rejected`, message: `${customer} · ${serial}: ${req.decision_reason ?? "no reason given"}.`, leadId: plan.lead_id, dealerHref: "/dealer-portal/other-finance/device-requests", email: true, data: { request_id: req.id } });
-    await dealerWhatsApp(plan.lead_id, `❌ *Switch-${req.type} request rejected*${who} — ${customer} · ${serial}.\nReason: ${req.decision_reason ?? "—"}`, "device request");
+    await dealerWhatsApp("device_requests", plan, `❌ *Switch-${req.type} request rejected*${who} — ${customer} · ${serial}.\nReason: ${req.decision_reason ?? "—"}`, "device request");
     return;
   }
   const step =
@@ -356,7 +390,7 @@ export async function notifyDeviceRequestDecided(req: DeviceReqLike, plan: PlanL
   const buttons = req.type === "off" && req.status !== "failed"
     ? [{ id: leadActionId("ofp_emi", plan.lead_id), title: "Record EMI" }, { id: leadActionId("ofp_devon", plan.lead_id), title: "Request switch-on" }]
     : undefined;
-  await dealerWhatsApp(plan.lead_id, `🔌 *Switch-${req.type} approved*${who} — ${customer} · ${serial}.\n${step}${req.type === "off" && req.status !== "failed" ? "\n\nWhen the customer pays, tap *Record EMI*, then *Request switch-on*." : ""}`, "device request", buttons);
+  await dealerWhatsApp("device_requests", plan, `🔌 *Switch-${req.type} approved*${who} — ${customer} · ${serial}.\n${step}${req.type === "off" && req.status !== "failed" ? "\n\nWhen the customer pays, tap *Record EMI*, then *Request switch-on*." : ""}`, "device request", { buttons });
 }
 
 /** Device ACK / failure after the command (adapter callback or Admin mark). */
@@ -365,13 +399,13 @@ export async function notifyDeviceRequestProgress(req: DeviceReqLike, plan: Plan
   const serial = req.battery_serial ?? plan.file_no;
   const msg = outcome === "acked" ? `Battery ${serial} switched ${req.type} (device confirmed). Customer informed.` : `Battery ${serial} switch-${req.type} FAILED: ${req.failed_reason ?? "device error"}.`;
   await bell({ type: "other_finance.device_ack", title: outcome === "acked" ? `Battery switched ${req.type}` : `Switch-${req.type} failed`, message: `${customer} · ${msg}`, leadId: plan.lead_id, dealerHref: "/dealer-portal/other-finance/device-requests", admins: true, adminHref: deviceQueueHref, email: outcome === "failed", data: { request_id: req.id } });
-  await dealerWhatsApp(plan.lead_id, `${outcome === "acked" ? "✅" : "⚠️"} *${customer}* — ${msg}`, "device request");
+  await dealerWhatsApp("device_requests", plan, `${outcome === "acked" ? "✅" : "⚠️"} *${customer}* — ${msg}`, "device request");
 }
 
 export async function notifyDeviceRequestExpired(req: DeviceReqLike, plan: PlanLike) {
   const { customer } = await leadBits(plan.lead_id);
   await bell({ type: "other_finance.device_expired", title: `Switch-${req.type} request expired`, message: `${customer} · ${req.battery_serial ?? plan.file_no}: nobody actioned it in time. Raise it again if still needed.`, leadId: plan.lead_id, dealerHref: "/dealer-portal/other-finance/device-requests", admins: true, adminHref: deviceQueueHref, data: { request_id: req.id } });
-  await dealerWhatsApp(plan.lead_id, `⌛ *Switch-${req.type} request expired* — ${customer}. Nobody actioned it within 24 h; raise it again if still needed.`, "device request");
+  await dealerWhatsApp("device_requests", plan, `⌛ *Switch-${req.type} request expired* — ${customer}. Nobody actioned it within 24 h; raise it again if still needed.`, "device request");
 }
 
 /** Access period ends in ≤ 30 days (doc §11). */
@@ -379,13 +413,13 @@ export async function notifyAccessEnding(plan: PlanLike & { access_until: Date |
   const { customer } = await leadBits(plan.lead_id);
   const when = access.until ? fmtD(access.until) : "soon";
   await bell({ type: "other_finance.access_ending", title: `Access ends ${when} · ${plan.file_no}`, message: `${customer}'s file loses battery monitoring and device requests on ${when}. Renew from the file page to keep them.`, leadId: plan.lead_id, dealerHref: dealerHref(plan.id), email: true, data: { days_left: access.days_left } });
-  await dealerWhatsApp(plan.lead_id, `⏳ *Access ends ${when}* — ${customer} (${plan.file_no}). Battery monitoring and switch-off requests stop then; EMI recording continues. Renew from the file page to keep them.`, "access period");
+  await dealerWhatsApp("access_period", plan, `⏳ *Access ends ${when}* — ${customer} (${plan.file_no}). Battery monitoring and switch-off requests stop then; EMI recording continues. Renew from the file page to keep them.`, "access period");
 }
 
 export async function notifyAccessEnded(plan: PlanLike) {
   const { customer } = await leadBits(plan.lead_id);
   await bell({ type: "other_finance.access_ended", title: `Access period ended · ${plan.file_no}`, message: `${customer}'s file is read-only for battery features. EMI recording continues. Renew to restore monitoring.`, leadId: plan.lead_id, dealerHref: dealerHref(plan.id), email: true, admins: true, adminHref: "/admin/other-finance/emi-book" });
-  await dealerWhatsApp(plan.lead_id, `🔒 *Access period ended* — ${customer} (${plan.file_no}). Battery view and switch-off requests are off; EMI recording continues. Renew from the file page.`, "access period");
+  await dealerWhatsApp("access_period", plan, `🔒 *Access period ended* — ${customer} (${plan.file_no}). Battery view and switch-off requests are off; EMI recording continues. Renew from the file page.`, "access period");
 }
 
 export async function notifyAccessRenewed(plan: PlanLike, p: { until: Date; charged: number }) {
@@ -406,7 +440,7 @@ export async function notifyBatteryAlert(plan: PlanLike, p: { customer: string; 
     adminHref: "/admin/other-finance/emi-book",
     data: { alerts: p.alerts, overdue_days: p.overdue_days },
   });
-  await dealerWhatsApp(plan.lead_id, `🔋 *${p.customer}* · ${p.serial}\n${list}${p.overdue_days > 0 ? `\nEMI overdue ${p.overdue_days} days — you may request a switch-off from Battery Monitoring.` : ""}`, "battery alert");
+  await dealerWhatsApp("battery_alert", plan, `🔋 *${p.customer}* · ${p.serial}\n${list}${p.overdue_days > 0 ? `\nEMI overdue ${p.overdue_days} days — you may request a switch-off from Battery Monitoring.` : ""}`, "battery alert", { params: [p.customer, p.serial, p.alerts.join(", ")] });
 }
 
 /** Monthly statement generated (Phase 3). Anchored on the dealer's newest file. */
@@ -429,5 +463,5 @@ export async function notifyAutoRecharge(dealerCode: string, amount: number, ok:
     email: true,
     data: { dealer_code: dealerCode, amount },
   });
-  await dealerWhatsApp(p.lead_id, ok ? `🔁 *Auto-recharge ${rupees(amount)} started* — your wallet fell below its threshold. It is credited when the bank confirms.` : `⚠️ *Auto-recharge failed* — the mandate debit was refused. Recharge by hand from *Other/Self Finance → Wallet*.`, "wallet");
+  await dealerWhatsApp("auto_recharge", { lead_id: p.lead_id, dealer_code: dealerCode }, ok ? `🔁 *Auto-recharge ${rupees(amount)} started* — your wallet fell below its threshold. It is credited when the bank confirms.` : `⚠️ *Auto-recharge failed* — the mandate debit was refused. Recharge by hand from *Other/Self Finance → Wallet*.`, "wallet");
 }

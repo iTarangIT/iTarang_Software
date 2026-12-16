@@ -19,8 +19,8 @@ export interface OtherFinancePrices {
   min_credit_score: number;
   /** Disbursal charge refunded when a dispatched file is cancelled within this many days. */
   refund_days_after_dispatch: number;
-  /** Smallest recharge the dealer may make. */
-  recharge_min: number;
+  /** ₹ per wallet recharge for a dealer with no amount of his own (E-409). */
+  recharge_default: number;
   /** A second report on the same file inside this window needs a reason. */
   report_rerun_days: number;
   // ── E-405 Phase 2 / 3 ──
@@ -39,7 +39,7 @@ export interface OtherFinancePrices {
   verification_prices: VerificationPrices;
   /** ₹ one-time fee for a complete file (verification → disbursal), charged at KYC Submit ("full file" mode). */
   full_file_charge: number;
-  /** Charge mode for dealers who have not picked one. */
+  /** Charge mode for dealers the Sales Head has not set one for. */
   default_charge_mode: ChargeMode;
 }
 
@@ -51,6 +51,24 @@ export type VerificationType = (typeof VERIFICATION_TYPES)[number];
 export type VerificationPrices = Record<VerificationType, number>;
 export const VERIFICATION_LABELS: Record<VerificationType, string> = { aadhaar: "Aadhaar (DigiLocker)", pan: "PAN", bank: "Bank account", rc: "RC" };
 export const DEFAULT_VERIFICATION_PRICES: VerificationPrices = { aadhaar: 20, pan: 20, bank: 20, rc: 20 };
+/** Every check a file can need: the priced four + the credit report. */
+export const CHECK_KEYS = [...VERIFICATION_TYPES, "credit_report"] as const;
+export type CheckKey = (typeof CHECK_KEYS)[number];
+export const CHECK_LABELS: Record<CheckKey, string> = { ...VERIFICATION_LABELS, credit_report: "Credit report (CIBIL)" };
+/** E-409 — the Sales Head's list of checks; anything that is not a list = every check. */
+export function normalizeChecks(raw: unknown): CheckKey[] {
+  if (!Array.isArray(raw)) return [...CHECK_KEYS];
+  return CHECK_KEYS.filter((k) => raw.includes(k));
+}
+/**
+ * The checks that apply to ONE file: frozen at KYC Submit, else the dealer's
+ * current setting. Files submitted before E-409 were stamped with every check by
+ * the migration. (charge_mode is no sign of Submit: openFile stamps it.)
+ */
+export function planChecks(plan: { required_checks?: unknown } | null | undefined, prices: { checks: CheckKey[] }): CheckKey[] {
+  if (Array.isArray(plan?.required_checks)) return normalizeChecks(plan.required_checks);
+  return prices.checks;
+}
 export const isChargeMode = (v: unknown): v is ChargeMode => v === "step" || v === "full_file";
 
 export function normalizeVerificationPrices(raw: unknown, base: VerificationPrices = DEFAULT_VERIFICATION_PRICES): VerificationPrices {
@@ -68,7 +86,7 @@ export const DEFAULT_OTHER_FINANCE_PRICES: OtherFinancePrices = {
   low_balance_files: 2,
   min_credit_score: 650,
   refund_days_after_dispatch: 7,
-  recharge_min: 500,
+  recharge_default: 1000,
   report_rerun_days: 30,
   gst_pct: 18,
   renewal_charge: 0,
@@ -98,7 +116,7 @@ export function normalizeOtherFinancePrices(
     low_balance_files: Math.round(num(r.low_balance_files, base.low_balance_files, 0)),
     min_credit_score: Math.round(num(r.min_credit_score, base.min_credit_score, 0)),
     refund_days_after_dispatch: Math.round(num(r.refund_days_after_dispatch, base.refund_days_after_dispatch, 0)),
-    recharge_min: Math.round(num(r.recharge_min, base.recharge_min, 1)),
+    recharge_default: Math.round(num(r.recharge_default, base.recharge_default, 1)),
     report_rerun_days: Math.round(num(r.report_rerun_days, base.report_rerun_days, 0)),
     gst_pct: num(r.gst_pct, base.gst_pct, 0),
     renewal_charge: num(r.renewal_charge, base.renewal_charge, 0),
@@ -124,15 +142,23 @@ export interface DealerPriceOverrides {
   full_file_charge?: string | number | null;
   /** E-408 — partial map; a missing key = the universal price. */
   verification_prices?: unknown;
+  /** E-409 — NULL = every check. */
+  required_checks?: unknown;
+  /** E-409 — NULL = Settings recharge_default. */
+  recharge_amount?: string | number | null;
 }
 
 /** The prices that apply to ONE dealer: global defaults with the dealer's overrides. */
 export interface EffectivePrices extends OtherFinancePrices {
   /** What one fully disbursed file costs in the dealer's charge mode. */
   per_file: number;
-  /** The dealer's charge mode (own choice, else the Settings default). */
+  /** The dealer's charge mode (set by the Sales Head, else the Settings default). */
   charge_mode: ChargeMode;
-  /** Step-by-step total: every check + credit report (processing) + disbursal. */
+  /** E-409 — the checks this dealer's files need. */
+  checks: CheckKey[];
+  /** E-409 — the fixed amount of one wallet recharge; the dealer cannot change it. */
+  recharge_amount: number;
+  /** Step-by-step total: every required check + credit report (processing) + disbursal. */
   step_total: number;
   /** What a new file needs in the wallet before KYC Submit. */
   upfront: number;
@@ -165,19 +191,26 @@ export function mergePrices(global: OtherFinancePrices, dealer: DealerPriceOverr
     overridden.push("full_file_charge");
   }
   const charge_mode: ChargeMode = isChargeMode(dealer?.charge_mode) ? dealer!.charge_mode as ChargeMode : global.default_charge_mode;
-  const step_total = VERIFICATION_TYPES.reduce((a, t) => a + vp[t], 0) + out.processing_charge + out.disbursal_charge;
+  const checks = normalizeChecks(dealer?.required_checks);
+  const step_total =
+    VERIFICATION_TYPES.reduce((a, t) => a + (checks.includes(t) ? vp[t] : 0), 0) +
+    (checks.includes("credit_report") ? out.processing_charge : 0) +
+    out.disbursal_charge;
   const per_file = charge_mode === "full_file" ? out.full_file_charge : step_total;
   // Step mode: nothing is taken at Submit itself; each check is charged when it succeeds.
   // The Submit gate still asks for the pre-dispatch part so a file never stalls half-way.
   const upfront = charge_mode === "full_file" ? out.full_file_charge : step_total - out.disbursal_charge;
-  return { ...out, per_file, charge_mode, step_total, upfront, overridden };
+  const own = Number(dealer?.recharge_amount ?? 0);
+  // The default never sits below the price of one file, so one recharge always moves a file.
+  const recharge_amount = Number.isFinite(own) && own > 0 ? own : Math.max(global.recharge_default, Math.ceil(per_file));
+  return { ...out, per_file, charge_mode, checks, recharge_amount, step_total, upfront, overridden };
 }
 
-/** Itemised price list a dealer sees (wallet Pricing card, Submit gate). */
+/** Itemised step-by-step price list a dealer sees — only the checks his files need. */
 export function priceLines(p: EffectivePrices): Array<{ key: string; label: string; amount: number; when: string }> {
   return [
-    ...VERIFICATION_TYPES.map((t) => ({ key: t, label: VERIFICATION_LABELS[t], amount: p.verification_prices[t], when: "when the check succeeds" })),
-    { key: "credit_report", label: "Credit report (CIBIL)", amount: p.processing_charge, when: "when the report comes back" },
+    ...VERIFICATION_TYPES.filter((t) => p.checks.includes(t)).map((t) => ({ key: t, label: VERIFICATION_LABELS[t], amount: p.verification_prices[t], when: "when the check succeeds" })),
+    ...(p.checks.includes("credit_report") ? [{ key: "credit_report", label: "Credit report (CIBIL)", amount: p.processing_charge, when: "when the report comes back" }] : []),
     { key: "disbursal", label: "Disbursal (tracking, EMI tools)", amount: p.disbursal_charge, when: "at dispatch" },
   ];
 }
@@ -190,7 +223,7 @@ export interface WalletSummaryCore {
   files_left: number;
   /** Below the low-balance threshold (Settings: low_balance_files). */
   low: boolean;
-  /** Cannot even start a new file. */
+  /** Cannot even submit a new file (below the one-time fee / the step charges before dispatch). */
   blocked: boolean;
   last_recharge: { amount: number; at: Date } | null;
 }
@@ -210,9 +243,7 @@ export function summarize(
     prices,
     files_left,
     low: perFile > 0 && files_left < prices.low_balance_files,
-    blocked: prices.charge_mode === "full_file"
-      ? prices.full_file_charge > 0 && balance < prices.full_file_charge
-      : prices.processing_charge > 0 && balance < prices.processing_charge,
+    blocked: prices.upfront > 0 && balance < prices.upfront,
     last_recharge,
   };
 }

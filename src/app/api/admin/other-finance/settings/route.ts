@@ -21,7 +21,7 @@ export const PUT = ofRoute(async (req: Request) => {
       low_balance_files: z.coerce.number().int().min(0).max(50).optional(),
       min_credit_score: z.coerce.number().int().min(300).max(900).optional(),
       refund_days_after_dispatch: z.coerce.number().int().min(0).max(90).optional(),
-      recharge_min: z.coerce.number().int().min(1).max(100000).optional(),
+      recharge_default: z.coerce.number().int().min(1).max(200000).optional(),
       report_rerun_days: z.coerce.number().int().min(0).max(365).optional(),
       // E-405
       gst_pct: z.coerce.number().min(0).max(28).optional(),

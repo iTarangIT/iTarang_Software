@@ -226,16 +226,16 @@ async function main() {
 
     step("12. auto-recharge rule (no Razorpay call) + dry cron");
     threw = false;
-    try { await auto.saveAutoRecharge(DEALER, { enabled: true, threshold: 500, amount: 10 }); } catch (e) { threw = true; console.log("  too small refused:", (e as Error).message); }
-    expect(threw, "amount below recharge_min refused");
-    const ar = await auto.saveAutoRecharge(DEALER, { enabled: true, threshold: 500, amount: 2000 });
+    try { await auto.saveAutoRecharge(DEALER, { enabled: true, threshold: null }); } catch (e) { threw = true; console.log("  missing threshold refused:", (e as Error).message); }
+    expect(threw, "rule without a threshold refused");
+    const ar = await auto.saveAutoRecharge(DEALER, { enabled: true, threshold: 500 });
     console.log("  auto-recharge", j(ar));
-    expect(ar.enabled && ar.threshold === 500 && ar.amount === 2000 && ar.status === "none", "rule saved, mandate none");
+    expect(ar.enabled && ar.threshold === 500 && ar.amount === (await settings.effectivePrices(DEALER)).recharge_amount && ar.status === "none", "rule saved, mandate none");
     console.log("  runAutoRecharge dry", j(await auto.runAutoRecharge(new Date(), true)));
     expect((await auto.runAutoRecharge(new Date(), true)).checked === 0, "nothing fires without a registered mandate");
     const matched = await auto.mandateWebhook({ orderId: "order_e2e_none", customerId: null, tokenId: null, status: "registered" });
     expect(matched === false, "webhook with unknown order ignored");
-    await auto.saveAutoRecharge(DEALER, { enabled: false, threshold: 500, amount: 2000 });
+    await auto.saveAutoRecharge(DEALER, { enabled: false, threshold: 500 });
 
     step("13. renewal maths on a copy (pure)");
     const until = access.renewedUntil(plan0.access_until, prices.access_months);

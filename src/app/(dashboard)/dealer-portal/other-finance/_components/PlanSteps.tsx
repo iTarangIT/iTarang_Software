@@ -21,7 +21,7 @@ const nextMonth5th = () => { const d = new Date(); d.setUTCMonth(d.getUTCMonth()
 export type PlanRow = {
     id: string; file_no: string; lead_id: string; dealer_code: string; status: string; channel: string;
     battery_serial: string | null; battery_model: string | null; selling_price: string | null; down_payment: string | null; loan_amount: string | null; interest_pct: string | null; tenure_months: number | null; emi: string | null; first_due_date: string | null;
-    plan_entered_at: string | null; otp_verified_at: string | null; disbursed_at: string | null; access_until: string | null; processing_charge_amount: string | null; disbursal_charge_amount: string | null; refund_ledger_id: string | null;
+    plan_entered_at: string | null; otp_verified_at: string | null; disbursed_at: string | null; access_until: string | null; charge_mode: 'step' | 'full_file' | null; required_checks: string[] | null; processing_charge_amount: string | null; disbursal_charge_amount: string | null; refund_ledger_id: string | null;
     condition: { text?: string; min_down_pct?: number | null; max_tenure?: number | null; max_loan?: number | null } | null; created_at: string; closed_at: string | null; close_reason: string | null;
     battery_snapshot?: { dealer_plan?: { method?: string; frequency?: string; custom?: boolean } } | null;
 };
@@ -38,6 +38,8 @@ export type Detail = {
     documents?: Array<{ id: string; label: string; group: 'customer' | 'co_borrower' | 'supporting' | 'consent'; status: 'verified' | 'pending' | 'failed' | 'uploaded'; uploaded_at: string | null; href: string | null; locked?: boolean }>;
     cards?: Array<{ type: string; label: string; status: 'verified' | 'failed' | 'pending'; detail: string | null; at: string | null }>;
     credit_report_download?: boolean;
+    /** E-409 — the checks this file needs. */
+    checks: string[];
 };
 export type Battery = { serial: string; model: string | null; type: string | null; price: number | null; voltage_v: number | null; capacity_ah: number | null; warranty_months: number | null };
 export type Preview = { loan: number; schedule: { emi: number; rows: Array<{ seq: number; due_date: string; amount: number; interest_part: number; principal_part: number; balance_after: number }>; total_payable: number; total_interest: number }; violations: string[] };
@@ -314,7 +316,8 @@ export function DispatchCard({ d, reload }: { d: Detail; reload: () => void }) {
     const [reference, setReference] = useState('');
     const [busy, setBusy] = useState(false);
     const [done, setDone] = useState<{ access_until: string; warranty_id: string; charged: number } | null>(null);
-    const needed = d.prices.disbursal_charge;
+    const full = p.charge_mode === 'full_file';
+    const needed = full ? 0 : d.prices.disbursal_charge;
     const short = d.wallet_balance < needed;
     const go = async () => {
         setBusy(true);
@@ -335,7 +338,7 @@ export function DispatchCard({ d, reload }: { d: Detail; reload: () => void }) {
     return (
         <Card className="p-5">
             <h3 className="flex items-center gap-2 text-sm font-bold text-gray-900"><BatteryCharging className="h-4 w-4 text-[#0047AB]" /> Down payment & dispatch</h3>
-            <p className="mt-1 text-sm text-gray-500">Customer confirmed by OTP. Record the down payment, then dispatch {p.battery_model} ({p.battery_serial}). iTarang charges {money(needed)} from your wallet now.</p>
+            <p className="mt-1 text-sm text-gray-500">Customer confirmed by OTP. Record the down payment, then dispatch {p.battery_model} ({p.battery_serial}). {full ? 'Nothing more is charged: the one-time payment covers dispatch.' : `iTarang charges ${money(needed)} from your wallet now.`}</p>
             {short && <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-800">Wallet balance {money(d.wallet_balance)} is too low — this needs {money(needed)}. <Link href="/dealer-portal/other-finance/wallet" className="font-semibold underline">Recharge</Link></p>}
             <div className="mt-4 space-y-4">
                 <div className="flex gap-2">{[true, false].map((v) => <button key={String(v)} onClick={() => setReceived(v)} className={`rounded-full border px-3.5 py-1.5 text-sm font-semibold ${received === v ? 'border-[#0047AB] bg-[#0047AB] text-white' : 'border-gray-200 text-gray-700'}`}>{v ? 'Down payment received' : 'Collect later'}</button>)}</div>

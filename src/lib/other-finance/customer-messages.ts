@@ -96,6 +96,14 @@ export async function logCustomerMessage(row: {
   return inserted.length > 0;
 }
 
+/** The outcome of a message claimed first with logCustomerMessage (so two runs never send it twice). */
+export async function finishCustomerMessage(dedupeKey: string, o: { status: CustomerChannelResult; error: string | null; providerId: string | null }): Promise<void> {
+  await db
+    .update(otherFinanceCustomerMessages)
+    .set({ status: o.status, error: o.error, provider_id: o.providerId })
+    .where(eq(otherFinanceCustomerMessages.dedupe_key, dedupeKey));
+}
+
 /** Has this exact (anchor, kind, channel) already gone out? */
 export async function alreadySent(dedupeKey: string): Promise<boolean> {
   const [r] = await db.select({ id: otherFinanceCustomerMessages.id }).from(otherFinanceCustomerMessages).where(eq(otherFinanceCustomerMessages.dedupe_key, dedupeKey)).limit(1);

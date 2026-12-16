@@ -22,6 +22,8 @@ type LinkView = {
     customer: { name: string | null; phone: string | null; email: string | null };
     link: { url: string | null; status: string; expires_at: string | null; sent_at: string | null } | null;
     digilocker_status: string | null;
+    /** E-409 — false when iTarang does not need the Aadhaar check on this file. */
+    aadhaar_needed: boolean;
     aadhaar_verified: boolean;
     can_new_link: boolean;
     checks: Check[];
@@ -110,7 +112,7 @@ export function VerificationLinkCard({ leadId, planId: planIdProp, compact = fal
 
     if (embedded) {
         // Aadhaar done → the table row says so; nothing else to show here.
-        if (data.aadhaar_verified) return err ? <p className="mb-3 text-xs font-medium text-rose-600">{err}</p> : null;
+        if (data.aadhaar_verified || !data.aadhaar_needed) return err ? <p className="mb-3 text-xs font-medium text-rose-600">{err}</p> : null;
         return (
             <div className="mb-4">
                 {url ? (
@@ -164,12 +166,12 @@ export function VerificationLinkCard({ leadId, planId: planIdProp, compact = fal
                 <div className="min-w-0 flex-1">
                     <h3 className="text-sm font-bold text-gray-900">Customer verification</h3>
                     <p className="mt-0.5 text-xs text-gray-500">
-                        Started automatically when you submitted. PAN, bank and RC run from the numbers you entered; Aadhaar needs the customer to open the link below.
+                        Started automatically when you submitted. {data.aadhaar_needed ? 'PAN, bank and RC run from the numbers you entered; Aadhaar needs the customer to open the link below.' : 'The checks run from the numbers you entered. No Aadhaar link is needed on this file.'}
                     </p>
                 </div>
             </div>
 
-            {data.aadhaar_verified ? (
+            {!data.aadhaar_needed ? null : data.aadhaar_verified ? (
                 <div className="mt-4 rounded-xl border border-emerald-100 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800">
                     Aadhaar verified through DigiLocker — the result is on the Verification tab.
                 </div>

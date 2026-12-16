@@ -415,6 +415,13 @@ export const SCHEDULED_JOBS: ScheduledJob[] = [
     runner: { kind: "ticker", job: "emi-messages", everyMs: HOUR },
   },
   {
+    id: "other-finance-reminders",
+    title: "Other/Self Finance reminders",
+    what: "Sends the due, overdue and received messages to customers of dealers with reminders switched on.",
+    cronPaths: [],
+    runner: { kind: "ticker", job: "other-finance-reminders", everyMs: HOUR },
+  },
+  {
     id: "emi-aging",
     title: "EMI ageing",
     what: "Moves EMIs past their due date to overdue and counts days past due.",

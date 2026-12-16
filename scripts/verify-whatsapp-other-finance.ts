@@ -11,15 +11,14 @@
  * chat is driven — exactly what a real tap does. With --with-lead it also
  * starts ONE customer lead (New Lead → Other Finance) and leaves it as a
  * draft inside the session (no leads row until consent is in).
- * No wallet money moves and no Razorpay link is created (recharge stops at
- * the amount picker).
+ * No wallet money moves and no Razorpay link is created (the keys are
+ * blanked for this process).
  *
  * Asserts:
  *   1. Main menu has the "Other Finance" row (≤10 rows).
  *   2. Other Finance menu opens with the wallet line; ≤10 rows; salesperson rows differ.
  *   3. Wallet shows balance + files left, Recharge button (≤3 buttons).
- *   4. Recharge picker lists 5 amounts; "Other amount" asks for a number; a bad
- *      number is refused; "menu" exits to the main menu.
+ *   4. Recharge offers no amounts (iTarang sets it); "menu" exits to the main menu.
  *   5. Collections and Instalment files answer (list or empty-state text).
  *   6. (--with-lead) New Lead → mobile → Hot → "Other Finance": the gate either
  *      refuses (dealer not enabled → payment buttons again) or prints the
@@ -28,6 +27,8 @@
  */
 
 process.env.WA_DRY_RUN = "1";
+// E-409: "Recharge" goes straight to a payment link, so make sure none can be created.
+for (const k of Object.keys(process.env)) if (k.includes("RAZORPAY")) process.env[k] = "";
 
 type Step = { name: string; ok: boolean; detail: string };
 const steps: Step[] = [];
@@ -117,14 +118,9 @@ async function main() {
   check(/Balance:/.test(w?.body ?? "") && /file/.test(w?.body ?? ""), "wallet shows balance + files left", w?.body.split("\n")[2] ?? "");
   check((w?.buttons as { id: string }[] | undefined)?.some((b) => b.id === "of_recharge") ?? false, "Recharge button present");
 
-  console.log("4. Recharge picker");
+  console.log("4. Recharge — fixed amount (E-409)");
   out = await send("of_recharge");
-  const rp = last(out);
-  check((rp?.rows?.length ?? 0) === 5, "5 recharge amounts offered", `${rp?.rows?.length ?? 0} rows`);
-  out = await send("rchg_other");
-  check(/amount only/.test(bodies(out)), "Other amount asks for a number");
-  out = await send("abc", "text");
-  check(/doesn't look like an amount/.test(bodies(out)), "bad number refused");
+  check(!out.some((s) => s.rows?.length), "no amount picker: iTarang sets the amount");
   out = await send("menu", "text");
   check(out.some((s) => s.rows?.some((r) => r.id === "menu_new_lead")), "'menu' exits to the main menu");
 

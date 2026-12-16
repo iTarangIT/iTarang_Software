@@ -2,7 +2,8 @@
  * Other Finance — auto-recharge mandate on the dealer wallet (doc §13 Phase 3;
  * mirrors the NBFC wallet's §16.4 "iTarang Auto-Recharge Mandate").
  *
- *   dealer sets threshold + amount → registers the e-mandate (Razorpay Checkout,
+ *   Sales Head sets threshold + amount (E-409; the dealer only authorises or
+ *   removes his own bank mandate) → dealer registers the e-mandate (Razorpay Checkout,
  *   method emandate) → confirm (signature) stores the token → the maintenance
  *   cron debits `amount` whenever balance < threshold (once a day at most). The
  *   debit lands as an ordinary Razorpay payment carrying notes.itarang_purpose
@@ -40,17 +41,17 @@ export async function getAutoRecharge(dealerCode: string): Promise<AutoRechargeV
   };
 }
 
-export async function saveAutoRecharge(dealerCode: string, patch: { enabled: boolean; threshold: number | null; amount: number | null }) {
-  const prices = await effectivePrices(dealerCode);
+/** Admin / Sales Head only. The debit is always the dealer's fixed recharge amount. */
+export async function saveAutoRecharge(dealerCode: string, patch: { enabled: boolean; threshold: number | null }) {
+  const amount = (await effectivePrices(dealerCode)).recharge_amount;
   if (patch.enabled) {
     if (!patch.threshold || patch.threshold <= 0) throw new OfError("Set the balance below which the wallet recharges.", 400, "threshold_required");
-    if (!patch.amount || patch.amount < prices.recharge_min) throw new OfError(`Recharge amount must be at least ₹${prices.recharge_min.toLocaleString("en-IN")}.`, 400, "amount_too_small");
-    if (patch.amount > 200000) throw new OfError("Maximum auto-recharge is ₹2,00,000.", 400, "amount_too_large");
+    if (amount > 200000) throw new OfError("Maximum auto-recharge is ₹2,00,000.", 400, "amount_too_large");
   }
   await getOrCreateDealerWallet(dealerCode);
   await db
     .update(dealerWallets)
-    .set({ auto_recharge_enabled: patch.enabled, auto_recharge_threshold: patch.threshold == null ? null : String(patch.threshold), auto_recharge_amount: patch.amount == null ? null : String(patch.amount), updated_at: new Date() })
+    .set({ auto_recharge_enabled: patch.enabled, auto_recharge_threshold: patch.threshold == null ? null : String(patch.threshold), auto_recharge_amount: String(amount), updated_at: new Date() })
     .where(eq(dealerWallets.dealer_code, dealerCode));
   return getAutoRecharge(dealerCode);
 }
@@ -59,6 +60,8 @@ export async function saveAutoRecharge(dealerCode: string, patch: { enabled: boo
 export async function registerMandate(dealerCode: string, user: { id: string; email?: string | null; name?: string | null }) {
   const { checkoutConfigured, createEmandateCustomer, createEmandateOrder } = await import("@/lib/razorpay");
   if (!checkoutConfigured()) throw new OfError("Online payments are not configured on this server.", 503, "checkout_unavailable");
+  const rule = await getAutoRecharge(dealerCode);
+  if (!rule.enabled || !rule.amount) throw conflict("iTarang has not switched on auto-recharge for your wallet yet.");
   const [d] = await db.select({ company: dealers.company_name, owner: dealers.owner_name, phone: dealers.owner_phone, email: dealers.owner_email }).from(dealers).where(eq(dealers.dealer_id, dealerCode)).limit(1);
   const contact = (d?.phone ?? "").replace(/\D/g, "").slice(-10);
   if (contact.length !== 10) throw new OfError("The dealer account needs a 10-digit owner phone before a mandate can be set up.", 400, "phone_required");
