@@ -24,6 +24,7 @@ import {
   kycVerifications,
   leads,
   otherDocumentRequests,
+  productCategories,
   products,
   productSelections,
 } from "@/lib/db/schema";
@@ -111,7 +112,39 @@ export async function getCustomerDossier(
   // back to the product's SKU/name) from its serial — this is the real "model
   // number" shown in the dossier, since product_selections.model_number is
   // almost never populated.
-  const selection = selectionRows[0] ?? null;
+  const rawSelection = selectionRows[0] ?? null;
+
+  // A finance file the dealer submits before sanction stores the picked
+  // category and model as ids (product_categories.id / products.id), not
+  // names — show "3W" / "BAT-51V105AH-3W", not a uuid.
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  let selection = rawSelection;
+  if (rawSelection) {
+    const catId = rawSelection.category?.trim() ?? "";
+    const modelId = rawSelection.model_number?.trim() ?? "";
+    const [cat] = UUID_RE.test(catId)
+      ? await db
+          .select({ name: productCategories.name })
+          .from(productCategories)
+          .where(eq(productCategories.id, catId))
+          .limit(1)
+      : [];
+    const [prod] = UUID_RE.test(modelId)
+      ? await db
+          .select({ sku: products.sku, name: products.name })
+          .from(products)
+          .where(eq(products.id, modelId))
+          .limit(1)
+      : [];
+    if (cat || prod) {
+      selection = {
+        ...rawSelection,
+        category: cat?.name ?? rawSelection.category,
+        model_number: prod ? prod.sku || prod.name : rawSelection.model_number,
+      };
+    }
+  }
+
   let productModel: string | null = selection?.model_number?.trim() || null;
   if (!productModel && selection?.battery_serial) {
     const [inv] = await db
