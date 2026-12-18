@@ -1102,7 +1102,15 @@ export async function fetchCibilReport(params: CibilParams) {
         body.document_id = params.pan.toUpperCase().trim();
     }
     if (params.dob) body.date_of_birth = params.dob;
-    if (params.address) body.address = params.address;
+    // Decentro rejects the whole call (error_unsanitized_values) if the
+    // address has any of . @ # $ % ^ & * ! ; : ' " ~ ` ? = + ( ) — e.g. the
+    // "S/O: …" prefix Aadhaar addresses carry. Swap them for spaces.
+    const address = (params.address || '')
+        .replace(/[.@#$%^&*!;:'"~`?=+()]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .replace(/\s+,/g, ',')
+        .trim();
+    if (address) body.address = address;
     if (pincode) body.pincode = pincode;
 
     console.log('[CIBIL Report] Request body:', JSON.stringify({
