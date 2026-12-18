@@ -1047,18 +1047,27 @@ export interface CibilParams {
     address_type?: 'H' | 'O' | 'X';   // H=Home, O=Office, X=Other (defaults to H)
 }
 
-/** Credit score via Bytes module (lightweight — mobile + name only).
+/** Credit score via Bytes module (lightweight — mobile + name + PAN).
  *  Name is uppercased to match the canonical PAN-card format that CIBIL
- *  typically stores against each PAN. */
+ *  typically stores against each PAN.
+ *  18 Dec 2026: Decentro now rejects this call without a document_id
+ *  ("document_id cannot be null or empty"), so the PAN goes with it — same
+ *  document_type/document_id pair the report call already sends. */
 export async function fetchCibilScore(params: CibilParams) {
-    const body = {
+    const pan = (params.pan || '').toUpperCase().replace(/\s/g, '');
+    const body: Record<string, string> = {
         mobile: params.phone.replace(/\D/g, '').slice(-10),
         name: params.name.trim().toUpperCase(),
     };
+    if (pan) {
+        body.document_type = 'PAN';
+        body.document_id = pan;
+    }
 
     console.log('[CIBIL Score] Request body:', JSON.stringify({
         ...body,
         mobile: `******${body.mobile.slice(-4)}`,
+        document_id: pan ? `${pan.slice(0, 3)}****${pan.slice(-2)}` : undefined,
     }));
 
     const res = await fetch(`${BASE_URL}/v2/bytes/credit-score`, {

@@ -43,6 +43,16 @@ export function humanizeCibilError(input: HumanizeInput): FriendlyCibilError {
     };
   }
 
+  // No PAN on the file — Decentro rejects the call with
+  // "document_id cannot be null or empty".
+  if (msg.includes("document_id")) {
+    return {
+      message: "The customer's PAN is missing, so the credit bureau can't be searched.",
+      suggestion: "Add or verify the PAN in the KYC details, then try again.",
+      code: "invalid_pan",
+    };
+  }
+
   // Report endpoint: bureau says no consumer
   if (
     bureau.includes("consumer not found") ||
