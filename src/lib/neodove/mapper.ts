@@ -629,8 +629,10 @@ export function callStatusFor(event: NeodoveInboundEvent): CallStatus | null {
 //                dispositions never set a status — commercials stages come only
 //                from quote events, Converted / Lost from their own actions.
 //   temperature  from the sheet's bucket (Cold / Warm / Hot) of a KNOWN
-//                disposition, and only where the linked agent's own work
-//                produced it (autoInterestAllowed).
+//                disposition. NeoDove's temperature is the lead's (19 Dec
+//                2026): it replaces the CRM's whoever owns the lead and
+//                whether or not the agent is linked — only a closed lead or a
+//                newer change holds it off (sourceInterestAllowed).
 export function callOutcomeFor(
     event: NeodoveInboundEvent,
 ): Extract<TouchpointOutcome, { kind: "call" }> {
@@ -642,6 +644,7 @@ export function callOutcomeFor(
         label: known?.label ?? null,
         bucket: known?.bucket ?? null,
         firstContactOnConnect: true,
+        temperatureFromSource: true,
     };
 }
 

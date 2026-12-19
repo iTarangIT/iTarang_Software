@@ -248,6 +248,9 @@ async function handleDisposition(
         // agent is unmapped — recorded against the lead's owner, not guessed
         // onto the call.
         interestFromOwnerWhenNoPerformer: true,
+        // NeoDove's temperature lands on every lead — an unowned one called by
+        // an unlinked agent too, recorded against "neodove".
+        interestActorFallback: "neodove",
         performedAt: callAt,
         callStatus,
         callDurationSec: event.callDurationSec,

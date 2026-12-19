@@ -38,6 +38,14 @@ export type TouchpointOutcome =
            * outcome says. Temperature still comes from the bucket alone.
            */
           firstContactOnConnect?: boolean;
+          /**
+           * NeoDove (19 Dec 2026): the temperature the telecaller's disposition
+           * gives is the lead's temperature, whoever owns the lead and whether
+           * or not the agent is linked to a CRM user — a NeoDove Warm replaces
+           * a CRM Hot. Only a closed lead and a newer change still hold it off
+           * (see sourceInterestAllowed).
+           */
+          temperatureFromSource?: boolean;
       }
     | {
           kind: "visit";
@@ -157,6 +165,23 @@ export function autoInterestAllowed(input: {
 }
 
 /**
+ * May a temperature from an outside calling system (NeoDove) be written? The
+ * system's value wins over the CRM's — no actor or owner check — except:
+ *   - the lead is closed (Converted / Lost);
+ *   - the lead's temperature was changed after this call (an event delivered
+ *     late must not undo a newer rating).
+ */
+export function sourceInterestAllowed(input: {
+    performedAt: Date;
+    lead: Pick<OutcomeLead, "status" | "interestChangedAt">;
+}): boolean {
+    const { performedAt, lead } = input;
+    if (lead.status === "Converted" || lead.status === "Lost") return false;
+    if (lead.interestChangedAt && lead.interestChangedAt.getTime() > performedAt.getTime()) return false;
+    return true;
+}
+
+/**
  * The writer's decision for one touchpoint.
  *
  *   status       an explicit statusChange from the caller wins (nothing is
@@ -177,10 +202,11 @@ export function planOutcome(input: {
 
     let interestTo: Interest | null = null;
     if (input.interest === undefined) {
-        if (
-            derived?.interestTo &&
-            autoInterestAllowed({ actorId: input.actorId, performedAt: input.performedAt, lead })
-        ) {
+        const fromSource = outcome?.kind === "call" && outcome.temperatureFromSource === true;
+        const allowed = fromSource
+            ? sourceInterestAllowed({ performedAt: input.performedAt, lead })
+            : autoInterestAllowed({ actorId: input.actorId, performedAt: input.performedAt, lead });
+        if (derived?.interestTo && allowed) {
             interestTo = derived.interestTo;
         }
     } else if (input.interest !== null && input.interest !== lead.interest && input.actorId) {
