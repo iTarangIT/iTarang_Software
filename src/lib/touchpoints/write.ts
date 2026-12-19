@@ -140,6 +140,12 @@ export type WriteTouchpointInput = {
    */
   interestFromOwnerWhenNoPerformer?: boolean;
   /**
+   * Who a derived temperature change is recorded against when there is neither
+   * a performer nor an owner (NeoDove: an unowned lead called by an agent with
+   * no CRM user). Not a user id — the history shows it as not a person.
+   */
+  interestActorFallback?: string;
+  /**
    * E-295 — the ownership hop this touchpoint records, for Lead Tracking.
    *
    * `fromOwnerId` is the dealer_leads.current_owner_id BEFORE the write (null =
@@ -468,7 +474,10 @@ export async function writeTouchpoint(
     // 4. Temperature (ID 114) — same transaction, audited like a manual
     //    change (interest_level_overrides + the E-304 history trigger).
     const interestActor =
-      input.performedBy ?? (input.interestFromOwnerWhenNoPerformer ? (current?.current_owner_id ?? null) : null);
+      input.performedBy ??
+      (input.interestFromOwnerWhenNoPerformer ? (current?.current_owner_id ?? null) : null) ??
+      input.interestActorFallback ??
+      null;
     if (interestTo && interestActor) {
       await setInterestLevel(
         {

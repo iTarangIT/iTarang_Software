@@ -243,6 +243,36 @@ describe("planOutcome", () => {
         expect(planOutcome({ ...base, actorId: null, outcome: hot }).interestTo).toBeNull();
     });
 
+    describe("NeoDove temperature (temperatureFromSource)", () => {
+        const hotLead = lead({ interest: "hot", ownerId: "rep-1" });
+        const warmCall = call({ label: "Price High", temperatureFromSource: true });
+
+        it("a NeoDove Warm replaces a CRM Hot, whoever owns the lead", () => {
+            expect(planOutcome({ ...base, lead: hotLead, actorId: "cc-agent", outcome: warmCall }).interestTo).toBe("warm");
+        });
+
+        it("…and when the agent is not linked to a CRM user", () => {
+            expect(planOutcome({ ...base, lead: hotLead, actorId: null, outcome: warmCall }).interestTo).toBe("warm");
+        });
+
+        it("a closed lead keeps its temperature", () => {
+            for (const status of ["Converted", "Lost"]) {
+                expect(planOutcome({ ...base, lead: { ...hotLead, status }, actorId: null, outcome: warmCall }).interestTo).toBeNull();
+            }
+        });
+
+        it("a temperature changed after the call is not undone by it", () => {
+            const later = new Date(AT.getTime() + 60_000);
+            expect(
+                planOutcome({ ...base, lead: { ...hotLead, interestChangedAt: later }, actorId: null, outcome: warmCall }).interestTo,
+            ).toBeNull();
+        });
+
+        it("no change when the lead is already at that temperature", () => {
+            expect(planOutcome({ ...base, lead: lead({ interest: "warm" }), actorId: null, outcome: warmCall }).interestTo).toBeNull();
+        });
+    });
+
     it("no outcome and no interest → nothing", () => {
         expect(planOutcome(base)).toEqual({ statusTo: null, event: "progress", interestTo: null });
     });
